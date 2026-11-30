@@ -3,7 +3,7 @@
 //! poll() on the D-Bus socket + a wake pipe.
 //!
 //! Left click = capture an area. Menu: "Restore last capture · 23:41" on top (greyed when there is none -
-//! the user, 13 Nov 2026: the Esc restore lives here after the first-time popup), then the capture kinds,
+//! 13 Nov 2026: the Esc restore lives here after the first-time popup), then the capture kinds,
 //! Library, Settings, Quit. While an update is known (src/update.rs): "Update to Lasso X" + a separator above all.
 
 use dbus::arg::{PropMap, RefArg, Variant};

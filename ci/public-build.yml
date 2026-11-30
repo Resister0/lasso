@@ -322,7 +322,7 @@ jobs:
           Windows build: ${{ needs.windows.result }} / Linux build: ${{ needs.linux.result }}"
           fi
       - name: Announce on Discord
-        # 24 Nov 2026 (the user): stable releases are posted in the Echo Discord's #updates too, like Echo's own. Secret
+        # 24 Nov 2026: stable releases are posted in the Echo Discord's #updates too, like Echo's own. Secret
         # DISCORD_WEBHOOK = a webhook of that channel named "Sonela Lasso" with Lasso's icon (Discord shows that name and
         # picture); not set -> skipped. Beta / dev and "#" internal builds are never posted. Never fails the release.
         env:

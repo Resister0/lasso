@@ -192,8 +192,8 @@ pub struct Editor {
     pub window_names: Vec<String>,
     pub hover_win: Option<R>,
     pub keys_sheet: bool,
-    /// A picture from the library or a file (the user, 22 Nov 2026: "entering a cropped screenshot shows the whole crop
-    /// window again with the selector", "accidentally dragging draws an arrow"): only the picture is shown (no box, no
+    /// A picture from the library or a file (22 Nov 2026: it opened with the crop box again, and a stray drag drew an
+    /// arrow): only the picture is shown (no box, no
     /// handles), Select draws nothing, the wheel zooms and a drag moves a zoomed-in picture. Crop (C) brings the box back.
     pub lib_view: bool,
     crop_backup: Option<R>,
@@ -297,7 +297,7 @@ impl Editor {
     }
 
     /// The undo steps, oldest first, without pasted pictures (kept with the library picture: Ctrl+Z still works after
-    /// it's opened again - the user, 22 Nov 2026: "those arrows are just permanently stuck on the picture")
+    /// it's opened again - 22 Nov 2026: arrows were stuck on the picture for good)
     pub fn history(&self) -> Vec<(Option<R>, Vec<Shape>)> {
         let n = self.undo.len().saturating_sub(HISTORY_KEPT);
         self.undo[n..].iter().map(|u| (u.boxr, u.shapes.clone())).collect()
@@ -565,8 +565,8 @@ impl Editor {
                 return fx;
             }
         }
-        // a drag that starts outside the box = a new box (the user, 21 Nov 2026: "need to be able to select an area when
-        // an area's already been selected"); the shapes stay where they are on the picture, Ctrl+Z brings the old box back
+        // a drag that starts outside the box = a new box (21 Nov 2026: you couldn't pick a new area once one was
+        // picked); the shapes stay where they are on the picture, Ctrl+Z brings the old box back
         if !b.contains(p) && !matches!(self.tool, Tool::Crop | Tool::Picker) {
             self.stop_typing();
             self.sel.clear();
@@ -816,7 +816,7 @@ impl Editor {
                 }
                 if !moved {
                     // a click without dragging: Window mode = the window under the mouse, else the whole monitor;
-                    // Area mode = nothing, only a drag makes a box (the user, 20 Nov 2026: no automatic window grab)
+                    // Area mode = nothing, only a drag makes a box (20 Nov 2026: no automatic window grab)
                     if self.mode == Mode::Window {
                         let r = self.window_at(p).unwrap_or_else(|| self.screen_rect());
                         self.take_box(r);
@@ -1402,8 +1402,8 @@ impl Editor {
         }
     }
 
-    /// A new colour changes a shape only when the user picked it with Select or is typing in it. A shape just drawn
-    /// stays selected without showing it, so it kept getting the colour meant for the next one (the user, 24 Nov 2026).
+    /// A new colour changes a shape only when you picked it with Select or are typing in it. A shape just drawn
+    /// stays selected without showing it, so it kept getting the colour meant for the next one (24 Nov 2026).
     pub fn colour_goes_to_sel(&self) -> bool {
         self.tool == Tool::Select || self.typing.is_some()
     }
@@ -1557,7 +1557,7 @@ impl Editor {
     }
 
     /// Selection outline (picture px) + handle points to show.
-    /// The selection outline + handles: only with the Select tool (the user, 20 Nov 2026: a shape just drawn with a
+    /// The selection outline + handles: only with the Select tool (20 Nov 2026: a shape just drawn with a
     /// drawing tool got a cyan box around it). The just-drawn shape stays selected (size changes go to it, a new colour
     /// is for the next shape: colour_goes_to_sel).
     pub fn sel_frame(&self) -> Option<(R, Vec<(f32, f32)>)> {
@@ -1703,7 +1703,7 @@ mod tests {
 
     #[test]
     fn drag_outside_the_box_picks_a_new_one() {
-        // the user, 21 Nov 2026: a new area while one is already picked
+        // 21 Nov 2026: a new area while one is already picked
         let mut e = ed();
         pick(&mut e);
         let old = e.box_ir();
@@ -1724,7 +1724,7 @@ mod tests {
 
     #[test]
     fn area_click_does_nothing() {
-        // the user, 20 Nov 2026: in Area mode a plain click never grabs a window - still picking, no box
+        // 20 Nov 2026: in Area mode a plain click never grabs a window - still picking, no box
         let mut e = ed();
         e.windows = vec![R::new(10.0, 10.0, 100.0, 80.0)];
         e.pointer_down(20.0, 20.0, 1);
@@ -1881,7 +1881,7 @@ mod tests {
 
     #[test]
     fn review_fixes_undo_and_typing() {
-        // A5: rect + "Hi"; re-edit "Hi", empty it, Esc -> undo brings "Hi" back, the rect stays
+        // rect + "Hi"; re-edit "Hi", empty it, Esc -> undo brings "Hi" back, the rect stays
         let mut e = ed();
         pick(&mut e);
         e.key(&k("r"));
@@ -1908,7 +1908,7 @@ mod tests {
         e.key(&ck("z"));
         assert_eq!(e.doc.shapes.len(), 2, "undo brings the text back");
         assert!(matches!(&e.doc.shapes[0].kind, Kind::Rect { .. }));
-        // A9: Ctrl+Shift+B while typing is "last box", not bold
+        // Ctrl+Shift+B while typing is "last box", not bold
         e.key(&k("t"));
         e.pointer_down(180.0, 185.0, 1);
         e.pointer_up(180.0, 185.0);
@@ -1919,10 +1919,10 @@ mod tests {
         assert!(!bold(&e));
         e.key(&ck("b"));
         assert!(bold(&e));
-        // A7: Ctrl+] while typing ends the typing first (no typing into a moved index)
+        // Ctrl+] while typing ends the typing first (no typing into a moved index)
         e.key(&KeyEv { key: "[".into(), ctrl: true, ..Default::default() });
         assert!(e.typing.is_none());
-        // A6: undo after Ctrl+N is back in Edit with the box
+        // undo after Ctrl+N is back in Edit with the box
         assert_eq!(e.key(&ck("n")), vec![Fx::NewBox]);
         e.reset_box(); // what the app does for Fx::NewBox
         assert_eq!(e.phase, Phase::Pick);
@@ -1933,7 +1933,7 @@ mod tests {
 
     #[test]
     fn review_fixes_size_scale_close() {
-        // A8: a selected text grows past 40 with the select tool; a run of size changes = one undo step
+        // a selected text grows past 40 with the select tool; a run of size changes = one undo step
         let mut e = ed();
         pick(&mut e);
         e.key(&k("t"));
@@ -1957,7 +1957,7 @@ mod tests {
         e.pointer_move(104.0, 103.0);
         e.pointer_up(104.0, 103.0);
         assert_eq!(e.box_ir().unwrap().w, 400);
-        // A1: a box squeezed to nothing by the crop tool still closes with Restore (not thrown away)
+        // a box squeezed to nothing by the crop tool still closes with Restore (not thrown away)
         let mut e = ed();
         pick(&mut e);
         e.key(&k("a"));

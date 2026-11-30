@@ -1,0 +1,202 @@
+// Clean up (29 Nov 2026, like Echo's Tidy up): the same picture more than once, older saves, the biggest pictures.
+// The lists come from src/tidy.rs; the ticked ones go to the trash. Shown over the Library.
+
+import { T, Btn } from "theme.slint";
+import { LL } from "library.slint";
+
+export struct TidyRow {
+    key: string,
+    thumb: image,
+    name: string,
+    info: string,
+    size: string,
+    tick: bool,
+    // the newest of a group: kept, no tick box
+    keep: bool,
+    // shared: never ticked for you (deleting stops its link)
+    shared: bool,
+}
+
+export struct TidySec {
+    title: string,
+    sub: string,
+    frees: string,
+    rows: [TidyRow],
+}
+
+export global LT {
+    in-out property <bool> open;
+    in-out property <bool> busy;
+    in-out property <string> progress;
+    in-out property <[TidySec]> secs;
+    in-out property <int> ticked;
+    in-out property <string> frees;
+    callback tick(int, int);
+    callback delete();
+    callback close();
+}
+
+component TickBox inherits Rectangle {
+    in property <bool> on;
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    background: root.on ? T.accent : transparent;
+    border-width: root.on ? 0 : 1.5px;
+    border-color: T.dim;
+    if root.on: Path {
+        width: 12px;
+        height: 12px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: T.on-accent;
+        stroke-width: 3px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        fill: transparent;
+        commands: "M5 12.5l4.5 4.5L19 7.5";
+    }
+}
+
+component Row inherits Rectangle {
+    in property <TidyRow> r;
+    callback toggle;
+    height: 76px;
+    border-radius: T.r-tile;
+    background: ta.has-hover && !r.keep ? T.panel2 : transparent;
+    ta := TouchArea {
+        mouse-cursor: r.keep ? default : pointer;
+        clicked => { if (!r.keep) { root.toggle(); } }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 14px;
+        spacing: 14px;
+        Rectangle {
+            width: 18px;
+            if !r.keep: TickBox { y: (parent.height - self.height) / 2; on: r.tick; }
+        }
+        Rectangle {
+            width: 104px;
+            height: 64px;
+            y: 6px;
+            border-radius: T.r-small;
+            background: T.bg;
+            clip: true;
+            Image { source: r.thumb; width: parent.width; height: parent.height; image-fit: cover; }
+            // a click opens the picture big (the Library's own viewer: zoom with the wheel, Esc comes back here)
+            Rectangle {
+                background: #00000066;
+                opacity: pv.has-hover ? 1 : 0;
+                animate opacity { duration: 120ms; }
+                Path {
+                    width: 20px;
+                    height: 20px;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    stroke: white;
+                    stroke-width: 2px;
+                    stroke-line-cap: round;
+                    fill: transparent;
+                    commands: "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM20 20l-4-4M11 8v6M8 11h6";
+                }
+            }
+            pv := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { LL.act("edit", r.key); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: r.name; color: T.text; font-size: 13.5px; overflow: elide; horizontal-stretch: 0; }
+                if r.keep: Rectangle {
+                    width: kt.preferred-width + 14px;
+                    height: 18px;
+                    border-radius: 9px;
+                    background: T.accent.with-alpha(0.16);
+                    kt := Text { text: "KEEP (newest)"; color: T.accent2; font-size: 10.5px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                if r.shared: Rectangle {
+                    width: st.preferred-width + 14px;
+                    height: 18px;
+                    border-radius: 9px;
+                    background: T.panel2;
+                    st := Text { text: "shared"; color: T.muted; font-size: 10.5px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            Text { text: r.info; color: T.muted; font-size: 12px; overflow: elide; }
+        }
+        Text { text: r.size; color: r.tick ? T.text : T.muted; font-size: 13px; vertical-alignment: center; horizontal-alignment: right; min-width: 64px; }
+    }
+}
+
+export component TidyView inherits Rectangle {
+    background: T.bg;
+    // clicks never reach the Library under it
+    TouchArea { }
+    VerticalLayout {
+        // header: what it is + the one action
+        Rectangle {
+            height: 64px;
+            background: T.bg;
+            HorizontalLayout {
+                padding-left: 24px;
+                padding-right: 20px;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: "Clean up"; color: T.text; font-size: 17px; font-weight: 700; }
+                    Text {
+                        text: LT.busy ? LT.progress : LT.secs.length == 0 ? "Nothing to clean up - no doubles, no extra saves, nothing very big." : "Ticked pictures go to the trash. Game screenshots are never listed.";
+                        color: T.muted;
+                        font-size: 12.5px;
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Btn {
+                    y: (parent.height - self.height) / 2;
+                    primary: true;
+                    danger: false;
+                    enabled: LT.ticked > 0 && !LT.busy;
+                    text: LT.ticked == 0 ? "Move to the trash" : "Move " + LT.ticked + " to the trash · frees " + LT.frees;
+                    clicked => { LT.delete(); }
+                }
+                Btn { y: (parent.height - self.height) / 2; text: "Close"; clicked => { LT.close(); } }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: T.line; }
+        }
+        Flickable {
+            content-height: sl.preferred-height;
+            sl := VerticalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-top: 16px;
+                padding-bottom: 24px;
+                spacing: 22px;
+                alignment: start;
+                for s[si] in LT.secs: VerticalLayout {
+                    spacing: 4px;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 14px;
+                        spacing: 10px;
+                        Text { text: s.title; color: T.text; font-size: 14px; font-weight: 700; }
+                        Rectangle { horizontal-stretch: 1; }
+                        Text { text: s.frees; color: T.muted; font-size: 12.5px; vertical-alignment: center; }
+                    }
+                    Text { x: 10px; text: s.sub; color: T.muted; font-size: 12.5px; wrap: word-wrap; }
+                    Rectangle { height: 4px; }
+                    for r[ri] in s.rows: Row {
+                        r: r;
+                        toggle => { LT.tick(si, ri); }
+                    }
+                }
+            }
+        }
+    }
+}

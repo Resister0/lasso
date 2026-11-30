@@ -1,7 +1,7 @@
-//! "Also show in Echo" (the user's idea, 21 Nov 2026): every picture Lasso saves also gets a copy in Echo's
+//! "Also show in Echo" (21 Nov 2026): every picture Lasso saves also gets a copy in Echo's
 //! Screenshots folder (<Echo's clips folder>/Screenshots), so it shows on Echo's Screenshots page. Echo needs no
 //! change: that page lists every picture in that folder. Echo's clips folder is read fresh from Echo's settings.json
-//! each time (the user can move it). Lasso's own save folder stays as it is.
+//! each time (you can move it). Lasso's own save folder stays as it is.
 //! A copy only replaces a file in Echo's folder that Lasso put there itself (a library edit re-saving the same
 //! picture); any other name clash gets a free new name, so an Echo screenshot is never overwritten.
 

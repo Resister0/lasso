@@ -1,4 +1,4 @@
-//! Your own places for the backup (26 Nov 2026, the user: "look what Echo does"): like Echo's own clouds - Google
+//! Your own places for the backup (26 Nov 2026): like Echo's own clouds - Google
 //! Drive, pCloud, MEGA, WebDAV, SFTP, S3 and a folder / NAS, as many as you like, through rclone. Echo Cloud stays one
 //! more place (share/backup.rs talks to it directly); share links stay on Echo Cloud only (sonela.app/s/ pages: the
 //! picture shows in Discord, expiry / view-once / private-info check / view counts work, no account needed).
@@ -37,7 +37,7 @@ const EXE: &str = "rclone";
 /// template; ONE line (rclone refuses values with \n). Not saved in rclone.conf.
 const OAUTH_PAGE: &str = r##"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{ if .OK }}Connected to Lasso{{ else }}Lasso couldn't connect{{ end }}</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0e0f13;color:#eceef2;font:15px/1.55 system-ui,"Segoe UI",Roboto,Arial,sans-serif;padding:24px}.c{max-width:420px;background:#16181d;border:1px solid #262a31;border-radius:18px;padding:32px 28px;text-align:center}h1{font-size:22px;margin:0 0 8px}p{color:#a0a6b1;margin:0 0 6px}.ok{color:#14a38b;font-size:30px}.bad{color:#e5534b;font-size:30px}.err{margin-top:14px;text-align:left;background:#0e0f13;border:1px solid #262a31;border-radius:10px;padding:10px 12px;font-size:12.5px;word-break:break-word}</style></head><body><div class="c">{{ if .OK }}<div class="ok">&#10003;</div><h1>You're connected</h1><p>Your cloud is now linked to Lasso. You can close this tab - Lasso finishes by itself.</p>{{ else }}<div class="bad">!</div><h1>That didn't work</h1><p>Close this tab, go back to Lasso and try again.</p><div class="err">{{ .Name }}{{ if .Description }}<br>{{ .Description }}{{ end }}</div>{{ end }}<p style="font-size:12.5px;color:#6b7280;margin-top:16px">Lasso · sonela.app</p></div></body></html>"##;
 
-/// Google Drive: Echo's Google login (project "Echo", desktop client "Echo app (rclone)") - the user, 26 Nov 2026:
+/// Google Drive: Echo's Google login (project "Echo", desktop client "Echo app (rclone)") - 26 Nov 2026:
 /// "Reuse Echo's". A desktop app's id and "secret" aren't secret (Google says so); the secret still comes in at build
 /// time (build.rs) because GitHub's push protection blocks it in a public repo. Empty secret = rclone's own login.
 const GDRIVE_CLIENT_ID: &str = "38239043070-6q95iidaueoc8bij14u1fpj8g1qdjs9p.apps.googleusercontent.com";

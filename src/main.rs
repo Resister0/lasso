@@ -29,6 +29,7 @@ mod scroll;
 mod share;
 mod sound;
 mod theme;
+mod tidy;
 mod update;
 mod util;
 mod windows_ui;
@@ -106,7 +107,7 @@ pub fn notify(title: &str, body: &str) {
         std::thread::spawn(move || {
             if let Ok(c) = dbus::blocking::Connection::new_session() {
                 let p = c.with_proxy("org.freedesktop.Notifications", "/org/freedesktop/Notifications", std::time::Duration::from_secs(2));
-                // short + transient (21 Nov 2026: "make the notifications last less time"): gone after 2.5 s and not
+                // short + transient (21 Nov 2026: notifications stayed too long): gone after 2.5 s and not
                 // kept in the notification history
                 let mut hints: dbus::arg::PropMap = Default::default();
                 hints.insert("transient".into(), dbus::arg::Variant(Box::new(true)));

@@ -271,12 +271,12 @@ mod tests {
         let d = std::env::temp_dir().join(format!("lasso-export-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        // B3: a JPEG save next to an existing shot.jpg gets a new name (the name is chosen with the REAL extension)
+        // a JPEG save next to an existing shot.jpg gets a new name (the name is chosen with the REAL extension)
         std::fs::write(d.join("shot.jpg"), b"old photo").unwrap();
         let p = free_name(&d, "shot", "jpg");
         assert_eq!(p.file_name().unwrap(), "shot (2).jpg");
         assert_eq!(std::fs::read(d.join("shot.jpg")).unwrap(), b"old photo");
-        // B8: replacing goes through a temp file + rename: the old bytes are never removed first, no temp left
+        // replacing goes through a temp file + rename: the old bytes are never removed first, no temp left
         write_new(&d.join("shot.jpg"), b"new").unwrap();
         assert_eq!(std::fs::read(d.join("shot.jpg")).unwrap(), b"new");
         let left: Vec<String> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();

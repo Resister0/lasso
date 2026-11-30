@@ -22,7 +22,7 @@ pub struct Shared {
     pub id: String,
     /// where it is in the account ("Lasso/2026/11/<name>.png")
     pub path: String,
-    /// the expiry the user picked (1 / 7 / 30, 0 = never) - "Update link" keeps it
+    /// the expiry you picked (1 / 7 / 30, 0 = never) - "Update link" keeps it
     pub days: u32,
     #[serde(default)]
     pub once: bool,

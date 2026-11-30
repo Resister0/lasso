@@ -197,8 +197,8 @@ struct ThumbWin {
 }
 
 /// One monitor's part of the editor's picture, in physical px (= its place on the joined screen). A capture over
-/// several monitors is ONE picture with ONE box (the user, 21 Nov 2026: "drag a screenshot between two monitors ...
-/// like Lightshot"); every monitor's frozen screen shows its part of it. A library picture: one part at 0, 0.
+/// several monitors is ONE picture with ONE box (21 Nov 2026: a box can be dragged across two monitors);
+/// every monitor's frozen screen shows its part of it. A library picture: one part at 0, 0.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Part {
     key: u32,
@@ -566,7 +566,7 @@ impl App {
         };
         let t_grab = t0.elapsed();
         let keymap = self.keymap.clone();
-        // the user, 20 Nov 2026: a drag in the middle of a fresh box must not draw - start with Select (drag = move the
+        // 20 Nov 2026: a drag in the middle of a fresh box must not draw - start with Select (drag = move the
         // box); drawing starts once a tool is picked (button or key). "Start with the last tool" is the opt-in.
         let tool = if self.cfg.on("remember_tool") { Tool::from_id(self.cfg.get("last_tool")).unwrap_or(Tool::Select) } else { Tool::Select };
         // a monitor without a new picture must not show the previous capture
@@ -586,8 +586,8 @@ impl App {
         }
         // every monitor in ONE picture, each at its own pixels (a box can go from one to the other), plus a lighter
         // copy (picking) and a darker one (outside the box), made in row bands on every core: the first frame then only
-        // copies pixels and the UI thread copies nothing (the user, 20 Nov 2026: "the time from the key to the UI is
-        // quite slow"). One monitor: its own picture, as before.
+        // copies pixels and the UI thread copies nothing (20 Nov 2026: the time from the key to the frozen screen was too
+        // slow). One monitor: its own picture, as before.
         let (parts, w, h) = span_layout(&got);
         let (pic, [plain, light, dark]) = stitch_parts(&parts, w, h, shots);
         let pic = Arc::new(pic);
@@ -1209,7 +1209,7 @@ impl App {
             return;
         }
         // Esc acts on its RELEASE: closing on the press gave the key-up (or a synthetic press) to the app behind -
-        // a full-screen browser left full screen, games react to Esc going up (the user, 21 Nov 2026)
+        // a full-screen browser left full screen, games react to Esc going up (21 Nov 2026)
         let Some(ev) = esc_gate(&mut self.esc_down, ev, pressed) else { return };
         let Some(ed) = self.ed.as_mut() else { return };
         if !pressed && !ev.is("Escape") {
@@ -1698,12 +1698,12 @@ impl App {
         let src = Arc::as_ptr(&e.doc.base) as usize;
         if e.boxr.is_some() && self.dim_img.as_ref().map(|d| d.0) != Some(src) {
             // made once per picture when the first box appears (~ a few ms); moving the box then repaints only the
-            // box, not the four dark strips around it = the whole screen (the user, 20 Nov 2026: "60 Hz")
+            // box, not the four dark strips around it = the whole screen (20 Nov 2026: dragging felt like 60 Hz)
             self.dim_img = Some((src, rgba_image(&darkened(&e.doc.base))));
         }
         // a shape being dragged: the layer holds the OTHER shapes (made once), the dragged one is a small picture of
-        // its own - each move repaints only that (the user, 20 Nov 2026: "dragging the arrow is laggy" = the whole box
-        // was drawn again on every move)
+        // its own - each move repaints only that (20 Nov 2026: dragging an arrow lagged because
+        // the whole box was drawn again on every move)
         let live = e.live_shape().zip(e.box_ir());
         let mut live_img = None;
         if let Some((idx, b)) = live {
@@ -1755,6 +1755,7 @@ impl App {
         let picking = e.phase == Phase::Pick || (multi && box_here.is_none());
         c.set_picking(picking);
         c.set_dragging(e.dragging_box());
+        c.set_drawing(e.drawing());
         c.set_bars_here(is_ui);
         let m = v.to_screen(e.mouse);
         c.set_mx(lg(m.0));
@@ -1959,7 +1960,7 @@ impl App {
         }
     }
 
-    /// "Save as a copy" (the user, 22 Nov 2026: "no button to officially save a version of a picture"): the picture as
+    /// "Save as a copy" (22 Nov 2026: there was no way to keep a version of a picture): the picture as
     /// it is now becomes a new library picture and editing goes on in it; the one that was opened goes back to how it
     /// was when it was opened (edits written to it meanwhile - by Copy, Save... - are undone there)
     fn save_copy(&mut self, i: usize) {
@@ -2069,7 +2070,7 @@ impl App {
             return;
         }
         self.hide_popups();
-        const W: i32 = 452; // 440 + 6 px shadow room on each side (26 Nov 2026: "a slight bit wider")
+        const W: i32 = 452; // 440 + 6 px shadow room on each side (26 Nov 2026: a bit wider)
         const GRID_W: f32 = 440.0 - 24.0;
         const N: usize = 18;
         // the newest captures + the newest game screenshots (Steam / added folders), newest first
@@ -2498,7 +2499,7 @@ impl App {
         self.delete_out(&id, &saved, false);
     }
 
-    /// The "Delete the last capture" key (21 Nov 2026: "delete a screenshot without moving your mouse to the right"):
+    /// The "Delete the last capture" key (21 Nov 2026, so a screenshot can go without reaching for the mouse):
     /// the editor open = throw it away (like Shift+Esc); else the capture in the corner thumbnail, or the last one
     /// finished in the past 2 minutes. Older ones only in the Library, so a stray key press can't eat an old picture.
     pub fn delete_last(&mut self) {
@@ -2514,7 +2515,7 @@ impl App {
         }
         match self.last_out.clone() {
             Some((id, saved, at)) if at.elapsed() < std::time::Duration::from_secs(120) => self.delete_out(&id, &saved, true),
-            // silent: the key may be one a game uses too (21 Nov 2026: "if there's nothing to delete, don't show it")
+            // silent: the key may be one a game uses too (21 Nov 2026: nothing to delete = nothing shown)
             _ => crate::log::line("thumb", "delete key: nothing recent to delete"),
         }
     }
@@ -2732,8 +2733,8 @@ impl App {
         std::env::remove_var("LASSO_PAGE");
     }
 
-    /// Quit closes Lasso's own windows too (Settings / Library are their own processes; the user, 20 Nov 2026: "closing
-    /// it in the tray doesn't close the Lasso UI"). Both save every change at once, so ending them loses nothing.
+    /// Quit closes Lasso's own windows too (Settings / Library are their own processes; 20 Nov 2026: Quit in the
+    /// tray left them open). Both save every change at once, so ending them loses nothing.
     pub fn close_windows(&mut self) {
         for (_, mut c) in self.children.drain(..) {
             end_child(&mut c);
@@ -2922,8 +2923,8 @@ pub struct PopupSpec {
     pub kb: u8,
 }
 
-/// Must screen.png be (re)written? Not stored yet, or stored from ANOTHER monitor than the box is on now (review B1:
-/// the box on monitor 2 must not keep monitor 1's picture). Library edits (Some(u32::MAX)) keep theirs.
+/// Must screen.png be (re)written? Not stored yet, or stored from ANOTHER monitor than the box is on now (the box
+/// on monitor 2 must not keep monitor 1's picture). Library edits (Some(u32::MAX)) keep theirs.
 fn base_needs_write(stored: Option<u32>, now: Option<u32>) -> bool {
     stored != Some(u32::MAX) && stored != now
 }
@@ -3337,7 +3338,7 @@ mod tests {
 
     #[test]
     fn base_picture_follows_the_box_monitor() {
-        // B1: stored at capture time from monitor 1, the box ends up on monitor 2 -> rewrite
+        // stored at capture time from monitor 1, the box ends up on monitor 2 -> rewrite
         assert!(base_needs_write(None, Some(1)));
         assert!(!base_needs_write(Some(1), Some(1)));
         assert!(base_needs_write(Some(1), Some(2)));

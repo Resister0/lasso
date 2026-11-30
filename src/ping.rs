@@ -1,4 +1,4 @@
-//! The daily count (20 Nov 2026: "very basic tracking - daily downloads, installs and users per day"). At most ONE
+//! The daily count (20 Nov 2026: only daily downloads, installs and users). At most ONE
 //! request a day: `GET https://sonela.app/lasso/ping?v=<version>&os=<windows|linux>&new=<0|1>&ch=<channel>` (User-Agent
 //! "Lasso/<version>"). sonela.app adds one to that day's users (and installs when new=1) - no ID, nothing else is sent
 //! or kept. Only published builds (CI sets LASSO_RELEASE=1) send it, never a test copy (LASSO_HOME), and never when

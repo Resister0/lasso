@@ -261,7 +261,7 @@ fn sign_in_share_update_expiry_stop_sign_out() {
     assert_eq!(m.st.lock().unwrap().log.len(), calls);
 
     // sign out: server session ended, account forgotten here - the links stay listed (they're still public; after
-    // signing in again the Library can stop them - review C3)
+    // signing in again the Library can stop them)
     let before = st.get("other", 1_800_000_000);
     sign_out_with(&net::Net, &m.base, &st);
     assert!(m.st.lock().unwrap().tokens.is_empty());

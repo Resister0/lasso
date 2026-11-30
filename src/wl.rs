@@ -1160,7 +1160,7 @@ pub struct St {
     mods: (bool, bool, bool),
     ptr_win: Option<u32>,
     /// the surface the pointer last entered - looked up again when that enter came before Lasso knew the surface
-    /// (21 Nov 2026: "sometimes Lasso doesn't let me select on the main monitor, only the side one")
+    /// (21 Nov 2026: picking on the main monitor sometimes didn't work, only on the side one)
     ptr_surf: Option<WlSurface>,
     ptr_serial: u32,
     ptr_pos: (f32, f32),

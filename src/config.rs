@@ -16,7 +16,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("theme", "system"),
     // teal (Lasso, default) | blue | purple | coral (Aimdot) | pink | amber
     ("accent", "teal"),
-    // global hotkeys: off until the user turns them on (no KDE dialog out of nowhere - the user, 13 Nov 2026)
+    // global hotkeys: off until the user turns them on (no KDE dialog out of nowhere - 13 Nov 2026)
     ("hotkeys", "0"),
     ("hk.region", "Ctrl+Shift+Print"),
     ("hk.full", "Ctrl+Print"),
@@ -40,7 +40,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     // shrink pictures over 10 MB (Discord's free limit) on copy / save / link
     ("fits_discord", "1"),
     ("remember_tool", "0"),
-    // the zoomed pixel box next to the mouse while picking (the user, 20 Nov 2026: ugly -> off by default)
+    // the zoomed pixel box next to the mouse while picking (20 Nov 2026: looked bad, so off by default)
     ("magnifier", "0"),
     // the buttons under the box, in order (Settings > Capture; keys.rs BAR_ACTIONS has every possible one). Pin not
     // in by default (Ctrl+T and the corner thumbnail still pin) - 21 Nov 2026

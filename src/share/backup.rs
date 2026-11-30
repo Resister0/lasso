@@ -1,5 +1,5 @@
-//! The backup (26 Nov 2026, the user: "echo cloud, what it covers selectable by the user, off by default", then "look
-//! what Echo does"): WHAT - two switches in Settings > Library > Backup, both off: `backup_captures` (Lasso's captures,
+//! The backup (26 Nov 2026, off by default, like Echo's clouds): WHAT - two switches in Settings > Library > Backup,
+//! both off: `backup_captures` (Lasso's captures,
 //! as the finished picture) and `backup_games` (the game screenshots / added folders Lasso shows - gamepics.rs). WHERE -
 //! as many places as you like: Echo Cloud (`backup_ec`, off by default; needs the Echo Cloud account and a server with
 //! `"lasso": 2`) and your own clouds (clouds.rs: Google Drive, pCloud, MEGA, WebDAV, SFTP, S3, a folder / NAS).

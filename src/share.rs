@@ -274,7 +274,7 @@ pub fn start(pic: Arc<Pic>, id: String, cfg: &Config) {
     share(pic, id, cfg, true);
 }
 
-/// UI: the same without the privacy check (the overlay already asked "Found ... - blur them?" and the user said Share)
+/// UI: the same without the privacy check (the overlay already asked "Found ... - blur them?" and you said Share)
 #[allow(dead_code)]
 pub fn start_checked(pic: Arc<Pic>, id: String, cfg: &Config) {
     share(pic, id, cfg, false);

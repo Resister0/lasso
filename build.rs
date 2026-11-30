@@ -7,7 +7,7 @@ fn main() {
     gdrive_secret();
 }
 
-/// Google Drive in the backup (src/clouds.rs) signs in with ECHO's Google login (the user, 26 Nov 2026: "Reuse Echo's");
+/// Google Drive in the backup (src/clouds.rs) signs in with ECHO's Google login (26 Nov 2026: one login for both apps);
 /// its client id is public, its secret is kept out of the code like Echo does (GitHub's push protection blocks Google
 /// client secrets in a public repo): env LASSO_GDRIVE_SECRET (the public build: repo secret), else gdrive.secret.txt
 /// here, else Echo's own src-tauri/gdrive.secret.txt next door (the developer PC). "*.secret.txt" never goes public.

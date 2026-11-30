@@ -200,7 +200,7 @@ fn cancel_with(id: &str, remove: impl FnOnce() + Send + 'static) {
 mod tests {
     #[test]
     fn a_cancelled_capture_is_never_written_again() {
-        // B4: store -> Esc (cancel) -> a late store of the same capture must not bring it back
+        // store -> Esc (cancel) -> a late store of the same capture must not bring it back
         use std::sync::{Arc, Mutex};
         let log: Arc<Mutex<Vec<String>>> = Default::default();
         let id = "test-cancel-0001";

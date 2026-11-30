@@ -1,4 +1,4 @@
-// Settings - "a decent bit of customizability" (the user, 13 Nov 2026), in a mini Aimdot window.
+// Settings (13 Nov 2026), in a mini Aimdot window.
 // Every change is written to config.ini at once and the running Lasso is told to reload (windows_ui.rs).
 
 import { T, Ic, Icon, Find, Btn, Switch, Slider, Opt, Seg, NavBtn, Card, Row, Note, Kbd, ThemeGrid, ThemeCard, LogoMark } from "theme.slint";
@@ -187,7 +187,7 @@ export global SS {
     // the section to scroll to (Aimdot-style page, 21 Nov 2026): capture keys hotkeys done library share appearance start about
     in-out property <string> sec;
     in-out property <string> version;
-    // Windows: no KDE / Plasma / Spectacle texts (the user, 24 Nov 2026)
+    // Windows: no KDE / Plasma / Spectacle texts (24 Nov 2026)
     in-out property <bool> win;
     // General
     in-out property <int> enter-does;
@@ -293,8 +293,8 @@ export global SS {
 
 export component SettingsView inherits Rectangle {
     forward-focus: keys-fs;
-    // Aimdot's / Echo's settings (21 Nov 2026: "I like the layout of Aimdot's menus - you scroll and it goes through the
-    // sections"): one long page, a section list that follows the scroll, a search (Ctrl+F). SS.sec = the section to
+    // Aimdot's / Echo's settings (21 Nov 2026, Aimdot's layout: scrolling goes through the
+    // sections): one long page, a section list that follows the scroll, a search (Ctrl+F). SS.sec = the section to
     // show when the window opens.
     property <string> active: -sv.content-y + 80px >= about-s.y ? "about" : -sv.content-y + 80px >= updates-s.y ? "updates" : -sv.content-y + 80px >= start-s.y ? "start" : -sv.content-y + 80px >= appearance-s.y ? "appearance" : -sv.content-y + 80px >= share-s.y ? "share" : -sv.content-y + 80px >= library-s.y ? "library" : -sv.content-y + 80px >= done-s.y ? "done" : -sv.content-y + 80px >= hotkeys-s.y ? "hotkeys" : -sv.content-y + 80px >= keys-s.y ? "keys" : "capture";
     function go(id: string) {
@@ -782,7 +782,7 @@ Card {
                             if !SS.share-on: Note { text: "Off: the Share link button copies the picture instead. On: Ctrl+L puts a sonela.app/s/... link on the clipboard - no account needed."; }
                             if SS.share-on && SS.share-email == "": Note { text: "No account needed - links work right away."; }
                             // how long links last first: only "Forever" needs an account, so only then the sign-in shows (22 Nov
-                            // 2026, the user: "it isn't clear that you only need to sign in for permanent links")
+                            // 2026: it wasn't clear that only permanent links need a sign-in)
                             if SS.share-on: Row {
                                 label: "Links last";
                                 Seg {

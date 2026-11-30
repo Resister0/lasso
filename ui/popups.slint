@@ -1,5 +1,5 @@
-// Small Lasso surfaces outside the frozen screen: the first-time "Closed. Restore" popup (the user, 13 Nov 2026:
-// "First time you do it, a popup, next time, a button in the tray icon"), the corner thumbnail after a capture,
+// Small Lasso surfaces outside the frozen screen: the first-time "Closed. Restore" popup (13 Nov 2026:
+// a popup the first time, after that the tray menu has it), the corner thumbnail after a capture,
 // and pinned pictures (float on top, drag to move, wheel = zoom, Ctrl+wheel = see-through, double-click / Esc closes).
 
 import { B, I, Kbd, BarBtn, Ico, Logo } from "bars.slint";
@@ -85,8 +85,8 @@ export component Thumb inherits Window {
             VerticalLayout {
                 padding: 8px;
                 spacing: 6px;
-                // 26 Nov 2026 (the user: "don't like this black border and the big black Copied bar, makes it look like
-                // the black is part of the screenshot"): the picture box is the picture's own shape, centred; what's
+                // 26 Nov 2026: a black border and a big black Copied bar looked like part of the
+                // screenshot. The picture box is the picture's own shape, centred; what's
                 // left around it is the popup's colour, and the note is its own line below - nothing dark on or around it
                 box := Rectangle {
                     vertical-stretch: 1;
@@ -296,7 +296,7 @@ export component ScrollPopup inherits Window {
     }
 }
 
-// The tray flyout (the user, 26 Nov 2026: "make Lasso more of a mini bar extension, at least the library part"): a
+// The tray flyout (26 Nov 2026, the library as a small bar by the tray): a
 // left-click on the tray icon opens it right above the tray. Capture buttons on top, the latest captures in their own
 // shape (rows that fill the width, worked out in Rust: app.rs flyout_rows), click = copy, drag = take it out, and the
 // full Library / Settings one click away. Esc or a click anywhere else closes it.

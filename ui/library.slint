@@ -1,4 +1,4 @@
-// The mini library (the user, 13 Nov 2026: "would be cool too"): every capture with its shapes still editable +
+// The mini library (13 Nov 2026): every capture with its shapes still editable +
 // the pictures in the save folder. Double-click / Edit = back on the frozen screen with every tool.
 
 import { T, Btn, IconBtn, Pill, Seg, Kbd } from "theme.slint";
@@ -95,8 +95,7 @@ component Tile inherits Rectangle {
     // icons (24 x 24, stroked)
     property <string> i-copy: "M10 8h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2zM16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3";
     property <string> i-link: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7";
-    // the right-click menu (24 Nov 2026, the user: "make each screenshot right clickable then a simple copy button,
-    // but don't remove the button for hovering to copy, both are intuitive")
+    // the right-click menu (24 Nov 2026): Copy and the rest; the hover Copy button stays too
     menu := PopupWindow {
         x: root.menu-x;
         y: root.menu-y;
@@ -122,11 +121,12 @@ component Tile inherits Rectangle {
     property <bool> icon-hov;
     property <bool> hov: ta.has-hover || bar-ta.has-hover || icon-hov;
     border-radius: 8px;
-    background: hov ? T.hover : T.panel;
+    // the strip under the picture a little darker than a panel, like Echo's clip cards
+    background: hov ? T.hover : T.panel.mix(T.bg, 0.7);
     border-width: it.sel ? 2px : 1px;
     border-color: it.sel ? T.accent : hov ? T.accent.with-alpha(0.4) : T.line;
     clip: true;
-    // 24 Nov 2026 (the user): "only a Ctrl + left click should select, a single click should simply open it"
+    // 24 Nov 2026: only Ctrl + click selects, a single click opens
     property <bool> picking;
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -159,6 +159,42 @@ component Tile inherits Rectangle {
             // filled like Echo's cards (no black bars); the whole picture opens on a double-click
             image-fit: cover;
         }
+        // a shared picture: a see-through mark at the bottom left on a soft dark fade, like Echo's clip cards
+        // (its link buttons take that spot while the mouse is on the tile)
+        if root.it.shared && !root.hov: Rectangle {
+            y: parent.height - 48px;
+            height: 48px;
+            background: @linear-gradient(180deg, #00000000 0%, #00000073 100%);
+        }
+        if root.it.shared && !root.hov: Rectangle {
+            x: 8px;
+            y: parent.height - 18px - 8px;
+            width: sh.preferred-width;
+            height: 18px;
+            border-radius: 5px;
+            background: #ffffff1f;
+            border-width: 1px;
+            border-color: #ffffff40;
+            sh := HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 7px;
+                spacing: 4px;
+                Path {
+                    y: (parent.height - self.height) / 2;
+                    width: 11px;
+                    height: 11px;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    stroke-width: 2.2px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    fill: transparent;
+                    stroke: white;
+                    commands: root.i-link;
+                }
+                Text { text: "SHARED"; color: white; font-size: 10px; font-weight: 700; letter-spacing: 0.5px; vertical-alignment: center; }
+            }
+        }
     }
     HorizontalLayout {
         y: parent.height - 32px;
@@ -169,7 +205,6 @@ component Tile inherits Rectangle {
         Text { text: root.it.time; color: T.text; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
         Text { text: root.it.info; color: T.muted; font-size: 11.5px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
         if root.it.lib: Text { text: "✎"; color: T.accent2; font-size: 12px; vertical-alignment: center; }
-        if root.it.shared: Text { text: "🔗"; color: T.accent2; font-size: 11px; vertical-alignment: center; }
     }
     // a shared capture: its link's actions along the bottom of the picture
     if root.it.shared: Rectangle {
@@ -265,13 +300,13 @@ export global LL {
 }
 
 export component LibraryView inherits Rectangle {
-    // the tiles grow with the window, like Echo's cards (22 Nov 2026: "when fullscreened the previews should be larger"):
+    // the tiles grow with the window, like Echo's cards (22 Nov 2026: bigger previews in a big window):
     // as many columns as fit at 280 px, then each as wide as the row allows (at most 420 px); 16:10 pictures
     property <length> gap: 14px;
     property <int> cols: max(1, floor((root.width - 40px + root.gap) / (280px + root.gap)));
     property <length> tw: min(420px, (root.width - 40px - (root.cols - 1) * root.gap) / root.cols);
     property <length> th: (root.tw - 12px) * 0.625 + 40px;
-    // ---- Echo's power-user mode (24 Nov 2026, the user: "the power user CTRL commands that Echo has") ----
+    // ---- Echo's power-user mode (24 Nov 2026, the same Ctrl keys as Echo) ----
     // Ctrl held 150 ms = every tile shows its buttons + the key bar; with the mouse on a picture single keys act on it.
     // Not while pictures are selected (Ctrl+click selects then). Ctrl+A = all, Esc = none, Del = delete the selection.
     property <bool> ctrl-down;

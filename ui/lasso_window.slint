@@ -1,12 +1,12 @@
-// Settings and Library in ONE window (21 Nov 2026: "why does pressing Library and Settings open a whole new menu? why
-// not a slider that simply horizontally slides between the two menus?"), laid out like Aimdot (same day: "I like the
-// layout of Aimdot's menus"): a left rail with the pages, the picked page slides in; each page's state is a global
+// Settings and Library in ONE window (21 Nov 2026: two separate windows felt clumsy, now one slides between the
+// two), laid out like Aimdot: a left rail with the pages, the picked page slides in; each page's state is a global
 // (SS in settings.slint, LL in library.slint).
 
 import { T, Btn, NavBtn, Ic } from "theme.slint";
 import { TitleBar, Edges } from "winframe.slint";
 import { SettingsView, SS } from "settings.slint";
 import { LibraryView, LL } from "library.slint";
+import { TidyView, LT } from "tidy.slint";
 
 export component LassoWindow inherits Window {
     title: root.view == 0 ? "Lasso Settings" : "Lasso Library";
@@ -34,6 +34,8 @@ export component LassoWindow inherits Window {
             sub: root.view == 1 ? "Library · " + LL.count : "Settings";
             win-max: root.win-max;
             win-act(a) => { root.win-act(a); }
+            // Clean up (29 Nov 2026, like Echo's Tidy up): doubles, older saves, the biggest pictures
+            if root.view == 1 && !LT.open: Btn { y: (parent.height - self.height) / 2; small: true; text: "Clean up"; clicked => { LL.bulk("tidy"); } }
             if root.view == 1: Btn { y: (parent.height - self.height) / 2; small: true; text: "Open a picture"; clicked => { LL.bulk("open"); } }
             if root.view == 1: Btn { y: (parent.height - self.height) / 2; small: true; primary: true; text: "Capture"; clicked => { LL.bulk("capture"); } }
             Rectangle { width: 6px; }
@@ -44,7 +46,8 @@ export component LassoWindow inherits Window {
         Rectangle {
             width: 180px;
             background: T.rail;
-            Rectangle { x: parent.width - 1px; width: 1px; background: T.line; }
+            // one screen pixel wide like the other lines, also at a bigger UI scale
+            Rectangle { x: parent.width - 1phx; width: 1phx; background: T.line; }
             VerticalLayout {
                 padding: 12px;
                 padding-top: 16px;
@@ -70,6 +73,10 @@ export component LassoWindow inherits Window {
                 width: parent.width;
                 height: parent.height;
                 visible: root.pos > 0.001;
+            }
+            if LT.open && root.view == 1: TidyView {
+                width: parent.width;
+                height: parent.height;
             }
         }
         }

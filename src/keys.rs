@@ -86,7 +86,7 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("zoom_fit", "Fit to the screen", &["Ctrl+0"]),
     ("zoom_100", "100 %", &["Ctrl+1"]),
     ("background", "Background (padding + shadow)", &["Ctrl+G"]),
-    // power-user keys (the user, 13 Nov 2026: "some cool power user control keybinds")
+    // power-user keys (13 Nov 2026)
     ("copy_save", "Copy + save + close", &["Ctrl+Return"]),
     ("copy_stay", "Copy, keep editing", &["Ctrl+Alt+C"]),
     ("hide_bars", "Hide / show the bars (see the whole picture)", &["Ctrl+H"]),
@@ -107,7 +107,7 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
 ];
 
 /// Every action that can be a button in the bar under the box (Settings > Capture > "Buttons under the box";
-/// 21 Nov 2026: "why not all the functions available in the app addable and removable"). (id, button text).
+/// 21 Nov 2026: every action can be added or removed). (id, button text).
 /// The id is the editor action, so a button does exactly what its key does.
 pub const BAR_ACTIONS: [(&str, &str); 23] = [
     ("pin", "Pin"),
