@@ -707,6 +707,10 @@ struct Lib {
     thumbs: std::collections::HashMap<String, Image>,
     query: String,
     by_app: bool,
+    /// the drag-select box while it is out (src/band.rs)
+    band: crate::band::Band,
+    /// what Ctrl+Z puts back (src/undo.rs)
+    undo: crate::undo::Undo,
 }
 
 /// Does the item match every word of the search (text in the picture, app, file name)?
@@ -965,14 +969,52 @@ fn finished_file(key: &str, lib: bool) -> Option<std::path::PathBuf> {
 /// To the trash: a capture together with the files it was saved as (else they'd come back as "saved pictures"
 /// tiles and the delete would look like it failed). Never the user's OWN file a capture was opened from, even when
 /// it was edited in place (review D3). Returns how many things went. A shared capture: `delete_keys` stops its link first.
-fn delete_item(key: &str, is_lib: bool) -> Result<usize, String> {
+/// Deletes one Library picture; Ok = what went to the trash and where (for Ctrl+Z)
+fn delete_item(key: &str, is_lib: bool) -> Result<Vec<crate::undo::Trashed>, String> {
     if !is_lib {
-        return library::trash(std::path::Path::new(key)).map(|_| 1);
+        return library::trash_to(std::path::Path::new(key)).map(|t| vec![t]);
     }
-    let n = library::delete_capture(key, &[])?;
+    let moved = library::delete_capture(key, &[])?;
     // the running Lasso: no late write brings it back, no Restore of it (review D4)
     tell(&format!("forget:{key}"));
-    Ok(n.max(1))
+    Ok(moved)
+}
+
+/// Remembers one delete for Ctrl+Z
+fn remember(lib: &Rc<RefCell<Lib>>, keys: Vec<(String, bool)>, moved: Vec<crate::undo::Trashed>) {
+    let ids = keys.iter().filter(|(_, l)| *l).map(|(k, _)| k.clone()).collect();
+    lib.borrow_mut().undo.push(crate::undo::Step { keys: keys.into_iter().map(|(k, _)| k).collect(), ids, moved });
+}
+
+/// Ctrl+Z: the last delete comes back out of the trash, selected
+fn undo_delete(w: &LassoWindow, lib: &Rc<RefCell<Lib>>) {
+    let step = lib.borrow_mut().undo.pop();
+    let Some(step) = step else {
+        lib_toast(w, "Nothing to undo");
+        return;
+    };
+    // first: the running Lasso and this window stop throwing away writes of these captures
+    for id in &step.ids {
+        library::unforget(id);
+        tell(&format!("unforget:{id}"));
+    }
+    let (n, err) = crate::undo::put_back_step(&step);
+    // Clean up's older saves are files without a Library key of their own
+    let pics = if step.keys.is_empty() { n } else { step.keys.len() };
+    lib_toast(
+        w,
+        &match (n, err) {
+            (0, Some(e)) => format!("Couldn't put it back: {e}"),
+            (_, Some(e)) => format!("Put back, but not everything: {e}"),
+            _ if pics == 1 => "Put back".to_string(),
+            _ => format!("Put back {pics} pictures"),
+        },
+    );
+    refresh(w, lib);
+    let mut l = lib.borrow_mut();
+    let shown: Vec<String> = l.items.iter().map(key_of).collect();
+    l.sel = step.keys.into_iter().filter(|k| shown.contains(k)).collect();
+    patch_tiles(w, &l);
 }
 
 /// The own backup places with what each one is doing ("Google Drive" / "you@... · 120 pictures backed up · last 14:02")
@@ -1134,30 +1176,42 @@ fn watch_link(w: &LassoWindow, sk: String) {
 
 /// Delete from the Library (one or many). A shared capture's public link is stopped FIRST (network, own thread) and
 /// the capture goes only when that worked - else a "never" link would stay public with no way to stop it (review D1).
-fn delete_keys(w: &LassoWindow, lib: &Rc<RefCell<Lib>>, keys: Vec<(String, bool)>) {
+/// `also` = files the caller already moved to the trash (Clean up's older saves): one Ctrl+Z brings back both
+fn delete_keys(w: &LassoWindow, lib: &Rc<RefCell<Lib>>, keys: Vec<(String, bool)>, also: Vec<crate::undo::Trashed>) {
     // shared ones (captures and, since 24 Nov 2026, save-folder pictures): their link is stopped first
     let (shared, plain): (Vec<_>, Vec<_>) = keys.into_iter().partition(|(k, is_lib)| crate::share::link_of(&share_key(k, *is_lib)).is_some());
     let (mut n, mut with_saved, mut err) = (0, false, None);
+    let mut moved = also;
+    let mut gone = vec![];
     for (k, is_lib) in &plain {
         match delete_item(k, *is_lib) {
-            Ok(c) => {
+            Ok(m) => {
                 n += 1;
-                with_saved |= c > 1;
+                with_saved |= m.len() > 1;
+                moved.extend(m);
+                gone.push((k.clone(), *is_lib));
             }
             Err(e) => err = Some(e),
         }
     }
     if !plain.is_empty() {
-        lib_toast(
+        // Windows: something whose Recycle Bin record wasn't found can't come back - no promise then
+        let can = moved.iter().any(|t| t.at.is_some());
+        let undo = if can { " · Ctrl+Z puts it back" } else { "" };
+        lib_toast_long(
             w,
             &match (n, err) {
                 (0, Some(e)) => e,
-                (1, _) if with_saved => "Moved to the trash (with its saved picture)".into(),
-                (1, _) => "Moved to the trash".into(),
-                (n, _) => format!("Moved {n} to the trash"),
+                (1, _) if with_saved => format!("Moved to the trash (with its saved picture){undo}"),
+                (1, _) => format!("Moved to the trash{undo}"),
+                (n, _) => format!("Moved {n} to the trash{}", if can { " · Ctrl+Z puts them back" } else { "" }),
             },
+            can,
         );
+        remember(lib, gone, moved);
         refresh(w, lib);
+    } else if !moved.is_empty() {
+        remember(lib, vec![], moved);
     }
     if shared.is_empty() {
         return;
@@ -1172,12 +1226,25 @@ fn delete_keys(w: &LassoWindow, lib: &Rc<RefCell<Lib>>, keys: Vec<(String, bool)
         let _ = slint::invoke_from_event_loop(move || {
             let mut fail = None;
             let mut done = 0;
+            let (mut gone, mut moved) = (vec![], vec![]);
             for (k, is_lib, r) in res {
                 match r {
-                    Ok(()) => done += delete_item(&k, is_lib).map(|_| 1).unwrap_or(0),
+                    Ok(()) => {
+                        if let Ok(m) = delete_item(&k, is_lib) {
+                            done += 1;
+                            moved.extend(m);
+                            gone.push((k, is_lib));
+                        }
+                    }
                     Err(e) => fail = Some(e),
                 }
             }
+            // put back without its link: the link was stopped on the server
+            LIB.with(|l| {
+                if let Some(l) = l.borrow().as_ref() {
+                    remember(l, gone, moved);
+                }
+            });
             LIB_WIN.with(|w| {
                 if let Some(w) = w.borrow().as_ref().and_then(|w| w.upgrade()) {
                     match fail {
@@ -1196,9 +1263,21 @@ fn delete_keys(w: &LassoWindow, lib: &Rc<RefCell<Lib>>, keys: Vec<(String, bool)
 }
 
 fn lib_toast(w: &LassoWindow, t: &str) {
+    lib_toast_long(w, t, false);
+}
+
+/// `long` = a toast with a hint to read (Ctrl+Z) stays 5 s. An older toast's timer never hides a newer one.
+fn lib_toast_long(w: &LassoWindow, t: &str, long: bool) {
+    let n = TOAST_N.with(|c| {
+        c.set(c.get() + 1);
+        c.get()
+    });
     w.global::<LL>().set_toast(sh(t));
     let ww = w.as_weak();
-    slint::Timer::single_shot(std::time::Duration::from_millis(2200), move || {
+    slint::Timer::single_shot(std::time::Duration::from_millis(if long { 5000 } else { 2200 }), move || {
+        if TOAST_N.with(|c| c.get()) != n {
+            return;
+        }
         if let Some(w) = ww.upgrade() {
             w.global::<LL>().set_toast(sh(""));
         }
@@ -1207,6 +1286,7 @@ fn lib_toast(w: &LassoWindow, t: &str) {
 
 thread_local! {
     static LIB_WIN: RefCell<Option<slint::Weak<LassoWindow>>> = const { RefCell::new(None) };
+    static TOAST_N: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// A drag with files is over the library (Wayland: wl_dnd.rs; Windows / X11: winit)
@@ -1257,7 +1337,7 @@ pub fn lib_dropped(paths: Vec<std::path::PathBuf>) {
 
 /// The Library page's setup; the returned timer (new captures show up) lives as long as the window
 fn setup_library(w: &LassoWindow) -> slint::Timer {
-    let lib = Rc::new(RefCell::new(Lib { items: vec![], sel: vec![], thumbs: Default::default(), query: String::new(), by_app: Config::load().get("library_group") == "app" }));
+    let lib = Rc::new(RefCell::new(Lib { items: vec![], sel: vec![], thumbs: Default::default(), query: String::new(), by_app: Config::load().get("library_group") == "app", band: Default::default(), undo: Default::default() }));
     LIB.with(|l| *l.borrow_mut() = Some(lib.clone()));
     LIB_WIN.with(|l| *l.borrow_mut() = Some(w.as_weak()));
     // drag and drop: winit has it on Windows / X11, Wayland needs wl_dnd.rs (started on the first window event)
@@ -1312,6 +1392,27 @@ fn setup_library(w: &LassoWindow) -> slint::Timer {
         }
         patch_tiles(&w, &l);
     });
+    // the drag-select box: the selection follows the box while it's out
+    let (ww, l2) = (w.as_weak(), lib.clone());
+    w.global::<LL>().on_band_start(move |add| {
+        let Some(w) = ww.upgrade() else { return };
+        let mut l = l2.borrow_mut();
+        let cur = l.sel.clone();
+        l.band.start(&cur, add);
+        l.sel = l.band.selection();
+        patch_tiles(&w, &l);
+    });
+    let (ww, l2) = (w.as_weak(), lib.clone());
+    w.global::<LL>().on_band(move |key, inside| {
+        let Some(w) = ww.upgrade() else { return };
+        let mut l = l2.borrow_mut();
+        if l.band.touch(&key, inside) {
+            l.sel = l.band.selection();
+            patch_tiles(&w, &l);
+        }
+    });
+    let l2 = lib.clone();
+    w.global::<LL>().on_band_end(move || l2.borrow_mut().band.end());
     let (ww, l2) = (w.as_weak(), lib.clone());
     w.global::<LL>().on_act(move |a, key| {
         let Some(w) = ww.upgrade() else { return };
@@ -1384,7 +1485,7 @@ fn setup_library(w: &LassoWindow) -> slint::Timer {
                 };
                 open_path(&p);
             }
-            "delete" => delete_keys(&w, &l2, vec![(key.clone(), is_lib)]),
+            "delete" => delete_keys(&w, &l2, vec![(key.clone(), is_lib)], vec![]),
             "copy-link" => match crate::share::link_of(&share_key(&key, is_lib)) {
                 Some(l) => {
                     tell(&format!("copy-text:{}", l.url));
@@ -1482,8 +1583,9 @@ fn setup_library(w: &LassoWindow) -> slint::Timer {
             "delete" => {
                 let sel = l2.borrow().sel.clone();
                 let keys: Vec<(String, bool)> = sel.iter().map(|k| (k.clone(), l2.borrow().items.iter().any(|it| it.id == *k))).collect();
-                delete_keys(&w, &l2, keys);
+                delete_keys(&w, &l2, keys, vec![]);
             }
+            "undo" => undo_delete(&w, &l2),
             _ => {}
         }
     });
@@ -1493,6 +1595,10 @@ fn setup_library(w: &LassoWindow) -> slint::Timer {
     let last = Rc::new(RefCell::new(usize::MAX));
     timer.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(3), move || {
         let n = std::fs::read_dir(crate::paths::library_dir()).map(|r| r.count()).unwrap_or(0) + std::fs::read_dir(Config::load().save_dir()).map(|r| r.count()).unwrap_or(0);
+        // not while the drag-select box is out: new tiles under it would lose track of it (next round instead)
+        if l2.borrow().band.active() {
+            return;
+        }
         let mut l = last.borrow_mut();
         if *l != usize::MAX && *l != n {
             if let Some(w) = ww.upgrade() {
@@ -1719,20 +1825,23 @@ fn tidy_hook(w: &LassoWindow, lib: &Rc<RefCell<Lib>>) {
         let Some(w) = ww.upgrade() else { return };
         let ticked: Vec<(String, bool, Option<std::path::PathBuf>)> = TIDY.with(|t| t.borrow().iter().flatten().filter(|i| i.tick).map(|i| (i.key.clone(), i.lib, i.save.clone())).collect());
         let mut keys: Vec<(String, bool)> = vec![];
-        let mut saves = 0;
+        let mut saves = vec![];
         for (k, is_lib, save) in ticked {
             match save {
-                Some(p) => saves += library::trash(&p).is_ok() as usize,
+                Some(p) => saves.extend(library::trash_to(&p).ok()),
                 None if !keys.iter().any(|(x, _)| *x == k) => keys.push((k, is_lib)),
                 None => {}
             }
         }
         tidy_close(&w);
         if keys.is_empty() {
-            lib_toast(&w, &if saves == 1 { "Moved to the trash".to_string() } else { format!("Moved {saves} to the trash") });
+            let n = saves.len();
+            let undo = if saves.iter().any(|t| t.at.is_some()) { " · Ctrl+Z puts it back" } else { "" };
+            lib_toast_long(&w, &if n == 1 { format!("Moved to the trash{undo}") } else { format!("Moved {n} to the trash{}", undo.replace(" it ", " them ")) }, !undo.is_empty());
+            remember(&l2, vec![], saves);
             refresh(&w, &l2);
         } else {
-            delete_keys(&w, &l2, keys);
+            delete_keys(&w, &l2, keys, saves);
         }
     });
 }

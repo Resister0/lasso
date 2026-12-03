@@ -92,6 +92,10 @@ component Tile inherits Rectangle {
     callback pick(bool);
     callback hover(bool);
     changed hov => { root.hover(root.hov); }
+    // the drag-select box touches this tile (LibraryView works it out, the tile only says when it changes)
+    in property <bool> in-band;
+    callback band(bool);
+    changed in-band => { root.band(root.in-band); }
     // icons (24 x 24, stroked)
     property <string> i-copy: "M10 8h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2zM16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3";
     property <string> i-link: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7";
@@ -293,6 +297,10 @@ export global LL {
 
     callback act(string, string);
     callback pick(string, bool);
+    // the drag-select box: it starts (true = Ctrl / Shift held: add to the selection), touches or leaves a picture, ends
+    callback band-start(bool);
+    callback band(string, bool);
+    callback band-end();
     callback bulk(string);
     callback search(string);
     callback group(int);
@@ -326,6 +334,36 @@ export component LibraryView inherits Rectangle {
             root.ctrl-held = LL.selected == 0;
         }
     }
+    // ---- the drag-select box (3 Dec 2026), like on the Windows desktop ----
+    // Press on empty space between the pictures and drag: every picture the box touches is selected, Ctrl / Shift
+    // adds to what was selected. A click on empty space clears the selection. Near the top or bottom edge the list
+    // scrolls by itself. The box is kept in the list's own coordinates, so it stays put on the pictures while it scrolls.
+    property <bool> band-down;
+    property <bool> band-add;
+    property <bool> banding;
+    property <length> bx0;
+    property <length> by0;
+    property <length> bx1;
+    property <length> by1;
+    property <length> bl: min(root.bx0, root.bx1);
+    property <length> bt: min(root.by0, root.by1);
+    property <length> br: max(root.bx0, root.bx1);
+    property <length> bb: max(root.by0, root.by1);
+    // the mouse's height in the visible part of the list (it can be above or below it while the button is held)
+    property <length> pv;
+    property <length> edge: 36px;
+    Timer {
+        interval: 16ms;
+        running: root.banding && (root.pv < root.edge || root.pv > flick.height - root.edge);
+        triggered => {
+            // faster the further past the edge, up to about 40 px a frame
+            let up = root.pv < root.edge;
+            let past = up ? root.edge - max(root.pv, -84px) : min(root.pv, flick.height + 84px) - (flick.height - root.edge);
+            let step = up ? -past / 3 : past / 3;
+            flick.content-y = max(min(0px, flick.height - gl.preferred-height), min(0px, flick.content-y - step));
+            root.by1 = clamp(root.pv - flick.content-y, 0px, max(flick.height, gl.preferred-height));
+        }
+    }
     // the keys come here unless the search box has them; the Library takes them when it's shown / a tile is used
     property <bool> shown: root.visible;
     changed shown => { if (root.shown) { fs.focus(); } }
@@ -340,6 +378,12 @@ export component LibraryView inherits Rectangle {
             if (e.modifiers.control && (e.text == "a" || e.text == "A" || e.text == "\u{1}")) {
                 root.ctrl-off();
                 LL.bulk("all");
+                return accept;
+            }
+            // Ctrl+Z (3 Dec 2026): the last delete comes back out of the trash (\u{1a} = Windows' Ctrl+Z)
+            if (e.modifiers.control && !e.modifiers.shift && (e.text == "z" || e.text == "Z" || e.text == "\u{1a}")) {
+                root.ctrl-off();
+                LL.bulk("undo");
                 return accept;
             }
             if (e.text == Key.Escape && LL.selected > 0) { LL.bulk("clear"); return accept; }
@@ -435,8 +479,48 @@ export component LibraryView inherits Rectangle {
                 }
             }
         }
-        Flickable {
+        flick := Flickable {
             content-height: gl.preferred-height;
+            // a mouse drag draws the select box instead of moving the list (the wheel and touch still scroll it)
+            mouse-drag-pan-enabled: false;
+            // empty space under the pictures: the drag-select box starts here (the tiles take presses on themselves)
+            band-ta := TouchArea {
+                width: flick.width;
+                height: max(flick.height, gl.preferred-height);
+                pointer-event(e) => {
+                    if (e.button != PointerEventButton.left) { return; }
+                    if (e.kind == PointerEventKind.down) {
+                        fs.focus();
+                        root.band-down = true;
+                        root.band-add = e.modifiers.control || e.modifiers.shift || e.modifiers.meta;
+                        root.bx0 = self.mouse-x;
+                        root.by0 = self.mouse-y;
+                        root.bx1 = self.mouse-x;
+                        root.by1 = self.mouse-y;
+                        root.pv = self.mouse-y + flick.content-y;
+                    }
+                    if (e.kind == PointerEventKind.up && root.band-down) {
+                        if (root.banding) {
+                            LL.band-end();
+                        } else if (!root.band-add && LL.selected > 0) {
+                            LL.bulk("clear");
+                        }
+                        root.band-down = false;
+                        root.banding = false;
+                    }
+                }
+                moved => {
+                    if (!root.band-down) { return; }
+                    root.pv = self.mouse-y + flick.content-y;
+                    root.bx1 = clamp(self.mouse-x, 0px, self.width);
+                    root.by1 = clamp(self.mouse-y, 0px, self.height);
+                    // a few pixels first, so a shaky click still counts as a click
+                    if (!root.banding && (abs(root.bx1 - root.bx0) > 4px || abs(root.by1 - root.by0) > 4px)) {
+                        root.banding = true;
+                        LL.band-start(root.band-add);
+                    }
+                }
+            }
             gl := VerticalLayout {
                 padding: 20px;
                 spacing: 10px;
@@ -460,6 +544,13 @@ export component LibraryView inherits Rectangle {
                             it: it;
                             share-on: LL.share-on;
                             show-all: root.show-all;
+                            // where the tile sits in the list = its distance to band-ta, which lies at the list's top left
+                            in-band: root.banding
+                                && self.absolute-position.x - band-ta.absolute-position.x < root.br
+                                && self.absolute-position.x - band-ta.absolute-position.x + self.width > root.bl
+                                && self.absolute-position.y - band-ta.absolute-position.y < root.bb
+                                && self.absolute-position.y - band-ta.absolute-position.y + self.height > root.bt;
+                            band(b) => { LL.band(it.key, b); }
                             act(a) => { LL.act(a, it.key); }
                             pick(add) => {
                                 fs.focus();
@@ -476,6 +567,15 @@ export component LibraryView inherits Rectangle {
                         }
                     }
                 }
+            }
+            if root.banding: Rectangle {
+                x: root.bl;
+                y: root.bt;
+                width: root.br - root.bl;
+                height: root.bb - root.bt;
+                background: T.accent.with-alpha(0.16);
+                border-width: 1phx;
+                border-color: T.accent;
             }
         }
     }
@@ -538,7 +638,8 @@ export component LibraryView inherits Rectangle {
                 { t: "L", k: true }, { t: " link · ", k: false }, { t: "S", k: true }, { t: " save as · ", k: false },
                 { t: "P", k: true }, { t: " pin · ", k: false }, { t: "O", k: true }, { t: " folder · ", k: false },
                 { t: "Del", k: true }, { t: " delete · ", k: false }, { t: "Ctrl", k: true }, { t: "+click select · ", k: false },
-                { t: "Ctrl", k: true }, { t: "+", k: false }, { t: "A", k: true }, { t: " all", k: false }
+                { t: "Ctrl", k: true }, { t: "+", k: false }, { t: "A", k: true }, { t: " all · ", k: false },
+                { t: "Ctrl", k: true }, { t: "+", k: false }, { t: "Z", k: true }, { t: " undo delete", k: false }
             ]: Rectangle {
                 // "L link" only while share links are on
                 property <bool> off: !LL.share-on && (part.t == "L" || part.t == " link · ");
@@ -560,7 +661,8 @@ export component LibraryView inherits Rectangle {
     }
     if LL.toast != "": Rectangle {
         x: (root.width - self.width) / 2;
-        y: root.height - self.height - 24px;
+        // above the selection bar while it's there (Ctrl+Z selects what came back)
+        y: root.height - self.height - (LL.selected > 0 ? 18px + 48px + 10px : 24px);
         width: tt.preferred-width + 28px;
         height: 36px;
         border-radius: 10px;

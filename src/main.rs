@@ -9,6 +9,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
+mod band;
 mod clipboard;
 mod config;
 mod dialogs;
@@ -31,6 +32,7 @@ mod sound;
 mod theme;
 mod tidy;
 mod update;
+mod undo;
 mod util;
 mod windows_ui;
 mod winkeys;
@@ -399,6 +401,8 @@ fn handle(cmd: &str) {
             let _ = slint::quit_event_loop();
         }
         "forget" => a.forget(arg),
+        // the Library's Ctrl+Z put a deleted capture back
+        "unforget" if !arg.is_empty() && !arg.contains('/') && !arg.contains("..") => library::unforget(arg),
         "test-shot" if test_mode() => test_shot(arg),
         "test-state" if test_mode() => test_state(a, arg),
         "test-action" if test_mode() => {

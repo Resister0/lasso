@@ -140,9 +140,20 @@ pub fn queue(id: &str, f: impl FnOnce(&str) + Send + 'static) {
 /// Esc with nothing picked: this capture's folder goes (after its pending writes), and nothing writes it again
 pub fn cancel(id: &str) {
     let d = dir(id);
+    let id2 = id.to_string();
     cancel_with(id, move || {
-        let _ = std::fs::remove_dir_all(d);
+        // still cancelled when its turn comes: the Library's Ctrl+Z may have put the capture back meanwhile
+        if cancelled().lock().map(|c| c.contains(&id2)).unwrap_or(true) {
+            let _ = std::fs::remove_dir_all(d);
+        }
     });
+}
+
+/// The Library put a deleted capture back (Ctrl+Z): it may be written and restored again
+pub fn unforget(id: &str) {
+    if let Ok(mut c) = cancelled().lock() {
+        c.remove(id);
+    }
 }
 
 /// Quit: waits (up to `max`) until every queued write is done - a capture closed just before Quit is kept.
@@ -421,8 +432,8 @@ fn orphan(d: &Path) -> bool {
 
 /// Delete a capture: its library folder + the pictures it saved (both to the trash; a picture the user opened
 /// themselves stays). `extra_saved` = saved paths the caller knows that may not be in state.json yet (a write still
-/// queued). The caller tells the running Lasso to forget it. Ok(n) = how many things went to the trash.
-pub fn delete_capture(id: &str, extra_saved: &[String]) -> Result<usize, String> {
+/// queued). The caller tells the running Lasso to forget it. Ok = what went to the trash and where (undo.rs).
+pub fn delete_capture(id: &str, extra_saved: &[String]) -> Result<Vec<crate::undo::Trashed>, String> {
     let st = load_state(id);
     let mut saved: Vec<String> = st.as_ref().map(|s| s.saved.clone()).unwrap_or_default();
     for s in extra_saved {
@@ -431,28 +442,30 @@ pub fn delete_capture(id: &str, extra_saved: &[String]) -> Result<usize, String>
         }
     }
     let own = st.as_ref().map(|s| s.source.clone()).filter(|s| !s.is_empty() && has_original(id));
-    let mut n = 0;
+    let mut moved = vec![];
     let d = dir(id);
     if d.exists() {
-        trash(&d)?;
-        n += 1;
+        moved.push(trash_to(&d)?);
     }
     for s in saved {
         if own.as_deref() == Some(s.as_str()) {
             continue;
         }
         let p = Path::new(&s);
-        if p.exists() && trash(p).is_ok() {
-            n += 1;
+        if p.exists() {
+            if let Ok(t) = trash_to(p) {
+                moved.push(t);
+            }
         }
     }
     // after the trash (cancel removes the folder): a write still queued for it never brings it back
     cancel(id);
-    Ok(n)
+    Ok(moved)
 }
 
-/// To the trash / recycle bin - never a hard delete for the user's own pictures.
-pub fn trash(p: &Path) -> Result<(), String> {
+/// To the trash / recycle bin - never a hard delete for the user's own pictures. Returns where it went, so the
+/// Library's Ctrl+Z can put it back.
+pub fn trash_to(p: &Path) -> Result<crate::undo::Trashed, String> {
     #[cfg(target_os = "linux")]
     {
         // freedesktop trash spec: files/ + info/<name>.trashinfo
@@ -473,7 +486,8 @@ pub fn trash(p: &Path) -> Result<(), String> {
         let (y, mo, d, h, mi, s) = crate::util::local_now();
         let abs = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         let text = format!("[Trash Info]\nPath={}\nDeletionDate={y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}\n", abs.to_string_lossy());
-        std::fs::write(info.join(format!("{dn}.trashinfo")), text).map_err(|e| e.to_string())?;
+        let info_file = info.join(format!("{dn}.trashinfo"));
+        std::fs::write(&info_file, text).map_err(|e| e.to_string())?;
         if std::fs::rename(p, &dest).is_err() {
             // another disk: copy + remove
             if p.is_dir() {
@@ -482,11 +496,16 @@ pub fn trash(p: &Path) -> Result<(), String> {
             std::fs::copy(p, &dest).map_err(|e| e.to_string())?;
             std::fs::remove_file(p).map_err(|e| e.to_string())?;
         }
-        Ok(())
+        Ok(crate::undo::Trashed { from: abs, at: Some(dest), info: Some(info_file) })
     }
     #[cfg(windows)]
     {
-        crate::win::recycle(p)
+        let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        crate::win::recycle(p)?;
+        // the bin of the picture's own drive ("C:\$Recycle.Bin"); not found = moved, but Ctrl+Z can't bring it back
+        let root: PathBuf = abs.components().take(2).collect();
+        let found = crate::undo::find_in_bin(&root.join("$Recycle.Bin"), &abs.to_string_lossy());
+        Ok(crate::undo::Trashed { from: abs, at: found.as_ref().map(|f| f.0.clone()), info: found.map(|f| f.1) })
     }
 }
 
