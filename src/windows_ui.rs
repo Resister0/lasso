@@ -216,6 +216,8 @@ fn fill_settings(w: &LassoWindow, listening: &str) {
     w.global::<SS>().set_place_kinds(ModelRc::new(VecModel::from(kinds)));
     w.global::<SS>().set_autostart(c.on("autostart"));
     w.global::<SS>().set_delay(c.num("delay") as i32);
+    w.global::<SS>().set_ui_scale(crate::uiscale::pick());
+    w.global::<SS>().set_ui_scale_hint(sh(crate::uiscale::hint()));
     w.global::<SS>().set_pointer(c.on("pointer"));
     w.global::<SS>().set_full_mode(match c.get("full_mode") {
         "all" => 1,
@@ -417,6 +419,8 @@ pub fn window_main(view: i32) {
         let t = text.to_lowercase();
         q.to_lowercase().split_whitespace().all(|w| t.contains(w))
     });
+    crate::uiscale::install(&w);
+    crate::glide::install(&w);
     setup_settings(&w);
     let _timer = setup_library(&w);
     let _ = w.run();
@@ -445,6 +449,9 @@ fn setup_settings(w: &LassoWindow) {
     let ww = w.as_weak();
     w.global::<SS>().on_set(move |k, v| {
         set_key(&k, &v);
+        if k.as_str() == "ui_scale" {
+            crate::uiscale::changed(v.parse().unwrap_or(0));
+        }
         if matches!(k.as_str(), "accent" | "theme" | "ui_accent" | "ui_bg") {
             if let Some(w) = ww.upgrade() {
                 apply_theme(&w.global::<T>(), &Config::load());
@@ -1344,6 +1351,10 @@ fn setup_library(w: &LassoWindow) -> slint::Timer {
     {
         use slint::winit_030::{winit::event::WindowEvent, EventResult};
         w.window().on_winit_window_event(|_win, ev| {
+            // the window's size on big screens and the mouse wheel's glide come first (uiscale.rs, glide.rs)
+            if let Some(r) = crate::uiscale::event(_win, ev).or_else(|| crate::glide::event(_win, ev)) {
+                return r;
+            }
             #[cfg(target_os = "linux")]
             crate::wl_dnd::start(_win);
             match ev {

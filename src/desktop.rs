@@ -77,7 +77,7 @@ pub fn set_autostart(on: bool) {
         let _ = std::fs::remove_file(&file);
         return;
     }
-    let exe = std::env::var_os("APPIMAGE").map(PathBuf::from).or_else(|| std::env::current_exe().ok()).unwrap_or_default();
+    let exe = std::env::var_os("APPIMAGE").map(PathBuf::from).unwrap_or_else(crate::util::own_exe);
     let _ = std::fs::create_dir_all(file.parent().unwrap());
     let _ = std::fs::write(&file, format!("[Desktop Entry]\nType=Application\nName=Lasso\nExec=\"{}\"\nIcon={APP_ID}\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n", exe.to_string_lossy()));
 }
@@ -111,10 +111,11 @@ pub fn appimage_reexec() {
 }
 
 pub fn install() {
-    let exe = std::env::var_os("APPIMAGE").map(PathBuf::from).or_else(|| std::env::current_exe().ok()).unwrap_or_default();
+    let exe = std::env::var_os("APPIMAGE").map(PathBuf::from).unwrap_or_else(crate::util::own_exe);
     // the AppImage copy (see appimage_reexec): a hidden entry with KWin's permission that matches the running exe
     if std::env::var_os("LASSO_COPY").is_some() {
-        if let Ok(me) = std::env::current_exe() {
+        {
+            let me = crate::util::own_exe();
             let f = data_home().join("applications").join(format!("{APP_ID}-capture.desktop"));
             let t = format!("[Desktop Entry]\nType=Application\nName=Lasso (screen capture)\nExec=\"{}\"\nIcon={APP_ID}\nNoDisplay=true\nX-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2,org.kde.KWin.CaptureScreen\n", me.to_string_lossy());
             if std::fs::read_to_string(&f).map(|s| s != t).unwrap_or(true) && std::fs::write(&f, t).is_ok() {

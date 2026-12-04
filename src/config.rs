@@ -11,6 +11,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("name_pattern", "Lasso {yyyy}-{MM}-{dd} {HH}.{mm}.{ss}"),
     ("format", "png"),
     ("delay", "0"),
+    // the Settings / Library window's size: 0 = Auto (bigger on big screens), else a percent (uiscale.rs)
+    ("ui_scale", "0"),
     ("pointer", "0"),
     // dark | light | system
     ("theme", "system"),

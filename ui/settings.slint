@@ -241,6 +241,9 @@ export global SS {
     in-out property <bool> share-check;
     in-out property <bool> share-both;
     in-out property <bool> share-once;
+    // Appearance > Size: 0 = Auto, else a percent; the hint says what Auto gives on this screen
+    in-out property <int> ui-scale;
+    in-out property <string> ui-scale-hint;
     // Capture
     in-out property <int> delay;
     in-out property <bool> pointer;
@@ -859,10 +862,26 @@ Card {
                         }
                     }
                     appearance-s := VerticalLayout {
-                        if Find.q == "" || Find.matches(Find.q, "appearance theme themes look colour color dark light teal violet coral ocean seasonal custom match system accent background"): VerticalLayout {
+                        if Find.q == "" || Find.matches(Find.q, "appearance theme themes look colour color dark light teal violet coral ocean seasonal custom match system accent background size zoom scale bigger smaller big screen 1440p 4k"): VerticalLayout {
                             spacing: 14px;
                             padding-bottom: 40px;
                             PageTitle { title: "Appearance"; sub: "Pick a look - the window and the bars on the frozen screen follow it."; }
+                            Card {
+                            title: "Size";
+                            // bigger on big screens, like Echo (uiscale.rs): Auto = 115 % on 1440p
+                            Row {
+                                label: "Window size";
+                                sub: "the Library and Settings; the bars on the frozen screen keep theirs";
+                                Seg {
+                                    y: (parent.height - self.height) / 2;
+                                    compact: true;
+                                    opts: [{ label: "Auto", value: 0 }, { label: "90 %", value: 90 }, { label: "100 %", value: 100 }, { label: "115 %", value: 115 }, { label: "125 %", value: 125 }, { label: "150 %", value: 150 }];
+                                    value: SS.ui-scale;
+                                    picked(v) => { SS.set("ui_scale", v); }
+                                }
+                            }
+                            Note { text: SS.ui-scale-hint; }
+                            }
                             Card {
                             title: "Look";
                             // Echo's / Aimdot's theme cards (21 Nov 2026); the bars on the frozen screen follow too

@@ -210,6 +210,16 @@ fn cancel_with(id: &str, remove: impl FnOnce() + Send + 'static) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn next_picture_newest_first() {
+        let names: Vec<String> = ["20261204-1200-0001", "20261203-0900-0002", "20261201-0800-0003"].map(String::from).to_vec();
+        assert_eq!(super::step_in(&names, "20261203-0900-0002", 1).as_deref(), Some("20261201-0800-0003"));
+        assert_eq!(super::step_in(&names, "20261203-0900-0002", -1).as_deref(), Some("20261204-1200-0001"));
+        assert_eq!(super::step_in(&names, "20261204-1200-0001", -1), None);
+        assert_eq!(super::step_in(&names, "20261201-0800-0003", 1), None);
+        assert_eq!(super::step_in(&names, "gone", 1), None);
+    }
+
+    #[test]
     fn a_cancelled_capture_is_never_written_again() {
         // store -> Esc (cancel) -> a late store of the same capture must not bring it back
         use std::sync::{Arc, Mutex};
@@ -331,6 +341,20 @@ pub fn recent(n: usize) -> Vec<Item> {
     }
     out.sort_by(|a, b| b.created.cmp(&a.created));
     out
+}
+
+/// The capture next to `id` in the Library's order (newest first): step 1 = the older one, -1 = the newer one.
+/// Only captures with a thumbnail, like the Library shows them; folder names start with the date and time.
+pub fn neighbour(id: &str, step: i32) -> Option<String> {
+    let rd = std::fs::read_dir(crate::paths::library_dir()).ok()?;
+    let mut names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n == id || dir(n).join("thumb.png").is_file()).collect();
+    names.sort_unstable_by(|a, b| b.cmp(a));
+    step_in(&names, id, step)
+}
+
+fn step_in(names: &[String], id: &str, step: i32) -> Option<String> {
+    let j = names.iter().position(|n| n == id)? as i64 + step as i64;
+    usize::try_from(j).ok().and_then(|j| names.get(j)).cloned()
 }
 
 /// Newest first: library captures + pictures in the save folder that aren't from a capture.

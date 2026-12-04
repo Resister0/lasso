@@ -106,8 +106,30 @@ pub fn name_from_pattern(pat: &str, app: &str) -> String {
     n
 }
 
+/// The program's own file, to start it again (the Library / Settings window, the menu entry). On Linux a rebuild or an
+/// update that replaces the file leaves the running program pointing at "<path> (deleted)" (3 Dec 2026: the dev copy's
+/// Library and Settings stopped opening after a build) - then the new file at the same path is the one to start.
+pub fn own_exe() -> std::path::PathBuf {
+    let p = std::env::current_exe().unwrap_or_else(|_| "lasso".into());
+    match replaced_exe(&p.to_string_lossy()) {
+        Some(n) if std::path::Path::new(&n).exists() => n.into(),
+        _ => p,
+    }
+}
+
+/// "<path> (deleted)" -> the path
+pub fn replaced_exe(p: &str) -> Option<String> {
+    p.strip_suffix(" (deleted)").map(str::to_string)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_replaced_program_file_is_found_again() {
+        assert_eq!(super::replaced_exe("/opt/lasso/lasso (deleted)").as_deref(), Some("/opt/lasso/lasso"));
+        assert_eq!(super::replaced_exe("/opt/lasso/lasso"), None);
+    }
+
     #[test]
     fn civil_dates() {
         assert_eq!(super::civil(0), (1970, 1, 1, 0, 0, 0));

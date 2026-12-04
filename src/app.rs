@@ -1362,6 +1362,8 @@ impl App {
                 Fx::Cancel => self.cancel(),
                 Fx::Discard => self.discard(),
                 Fx::Close => self.close_keep(),
+                Fx::LibStep(step) => self.lib_step(i, step),
+                Fx::LibDelete => self.lib_delete(i),
                 Fx::NewBox => {
                     if let Some(e) = self.ed.as_mut() {
                         e.reset_box();
@@ -1949,6 +1951,7 @@ impl App {
                 ed.mode = st.mode.unwrap_or(Mode::Area);
                 // the picture alone, fitted; Select (a drag draws nothing); last time's undo steps
                 ed.lib_view = true;
+                ed.lib_browse = true;
                 ed.tool = Tool::Select;
                 ed.view = ed.box_view();
                 ed.set_history(st.history.clone());
@@ -1957,6 +1960,56 @@ impl App {
                 self.open_editor(ed, Sess { id: id.to_string(), created: st.created, source: st.saved.last().cloned().unwrap_or(st.source), saved: st.saved, background: false, stored_out: Some(u32::MAX), fresh: false, kept: true, app: st.app, opened });
             }
             Err(e) => crate::notify("Lasso", &e),
+        }
+    }
+
+    /// the Library picture that is open, when it came from the Library (not a new capture or an opened file)
+    fn browsing(&self) -> Option<String> {
+        let s = self.sess.as_ref()?;
+        (self.ed.as_ref()?.lib_browse && !s.fresh).then(|| s.id.clone())
+    }
+
+    /// Left / Right in a Library picture: its edits are kept (like Esc) and the next one opens in its place
+    fn lib_step(&mut self, i: usize, step: i32) {
+        let Some(id) = self.browsing() else { return };
+        match library::neighbour(&id, step) {
+            Some(next) => {
+                self.settle_all();
+                self.store_async(false);
+                self.edit_library(&next);
+            }
+            None => self.toast(i, if step < 0 { "This is the newest picture" } else { "This is the oldest picture" }),
+        }
+    }
+
+    /// Delete in a Library picture: into the trash with its saved pictures (like the Library's Delete), then the next
+    /// older one opens (the newer one at the end). A shared picture stays: its link is stopped in the Library first.
+    fn lib_delete(&mut self, i: usize) {
+        let Some(id) = self.browsing() else { return };
+        if crate::share::link_of(&id).is_some() {
+            self.toast(i, "Shared - delete it in the Library (stops the link)");
+            return;
+        }
+        let next = library::neighbour(&id, 1).or_else(|| library::neighbour(&id, -1));
+        let saved = self.sess.as_ref().map(|s| s.saved.clone()).unwrap_or_default();
+        match library::delete_capture(&id, &saved) {
+            Ok(_) => {
+                // delete_capture also stops any write still queued for it
+                self.sess = None;
+                crate::log::line("library", "deleted in the editor with Delete");
+                match next {
+                    Some(n) => {
+                        self.edit_library(&n);
+                        self.toast(i, if saved.is_empty() { "Moved to the trash" } else { "Moved to the trash (with its saved picture)" });
+                    }
+                    None => {
+                        self.hide_all();
+                        self.drop_editor();
+                        crate::notify("Lasso", "Moved to the trash - that was the last picture");
+                    }
+                }
+            }
+            Err(e) => self.toast(i, &format!("Not deleted: {e}")),
         }
     }
 
@@ -2750,7 +2803,7 @@ impl App {
             end_child(c);
         }
         self.children.clear();
-        let exe = std::env::current_exe().unwrap_or_else(|_| "lasso".into());
+        let exe = crate::util::own_exe();
         match std::process::Command::new(exe).arg(arg).spawn() {
             Ok(c) => self.children.push((arg.to_string(), c)),
             Err(e) => crate::log::line("app", &format!("{arg}: {e}")),

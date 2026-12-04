@@ -125,6 +125,10 @@ pub enum Fx {
     Close,
     /// Esc / right click with nothing picked: just close
     Cancel,
+    /// Left / Right in a picture opened from the Library: the newer (-1) / older (1) picture in its place
+    LibStep(i32),
+    /// Delete in a picture opened from the Library (nothing selected): into the trash, on to the next one
+    LibDelete,
     /// Shift+Esc: close and throw the capture away (no Restore, nothing in the library)
     Discard,
     /// Ctrl+N: drop this, pick again
@@ -196,6 +200,8 @@ pub struct Editor {
     /// arrow): only the picture is shown (no box, no
     /// handles), Select draws nothing, the wheel zooms and a drag moves a zoomed-in picture. Crop (C) brings the box back.
     pub lib_view: bool,
+    /// opened from the Library: Left / Right go through its pictures, Delete throws this one away
+    pub lib_browse: bool,
     crop_backup: Option<R>,
     pub pixelate: bool,
     pub keymap: Keymap,
@@ -263,6 +269,7 @@ impl Editor {
             hover_win: None,
             keys_sheet: false,
             lib_view: false,
+            lib_browse: false,
             crop_backup: None,
             pixelate: true,
             keymap,
@@ -1006,6 +1013,16 @@ impl Editor {
                 return vec![];
             }
         }
+        // a picture from the Library with no shape selected (4 Dec 2026): Left / Right = the newer / older picture,
+        // Delete = into the trash and on to the next one - a quick way to go through the Library and sort out what can go
+        if self.lib_browse && self.sel.is_empty() && !ev.ctrl && !ev.alt && !ev.shift {
+            if ev.is("Left") || ev.is("Right") {
+                return vec![Fx::LibStep(if ev.is("Left") { -1 } else { 1 })];
+            }
+            if ev.is("Delete") {
+                return if ev.repeat { vec![] } else { vec![Fx::LibDelete] };
+            }
+        }
         // arrows: the selected shapes, else the box (Alt = resize from the bottom-right corner)
         for (name, dx, dy) in [("Left", -1.0, 0.0), ("Right", 1.0, 0.0), ("Up", 0.0, -1.0), ("Down", 0.0, 1.0)] {
             if ev.is(name) && (!ev.ctrl || ev.alt) {
@@ -1609,6 +1626,33 @@ mod tests {
     }
     fn ck(key: &str) -> KeyEv {
         KeyEv { key: key.into(), ctrl: true, ..Default::default() }
+    }
+    /// a picture from the Library (4 Dec 2026): Left / Right ask for the next picture and Delete for the trash, but
+    /// only with nothing selected and no Ctrl / Alt / Shift; a held Delete doesn't throw away a row of pictures
+    #[test]
+    fn library_browse_keys() {
+        let mut e = ed();
+        e.boxr = Some(R::new(100.0, 100.0, 100.0, 50.0));
+        e.phase = Phase::Edit;
+        e.lib_view = true;
+        e.tool = Tool::Select;
+        // a picture that wasn't opened from the Library: the arrows move the box as before
+        assert!(e.key(&k("Right")).is_empty());
+        assert_eq!(e.boxr.unwrap().x, 101.0);
+        e.lib_browse = true;
+        assert!(matches!(e.key(&k("Right"))[..], [Fx::LibStep(1)]));
+        assert!(matches!(e.key(&k("Left"))[..], [Fx::LibStep(-1)]));
+        assert!(matches!(e.key(&k("Delete"))[..], [Fx::LibDelete]));
+        assert!(e.key(&KeyEv { key: "Delete".into(), repeat: true, ..Default::default() }).is_empty());
+        // Shift + arrow still moves the box (10 px), Up / Down too
+        assert!(e.key(&KeyEv { key: "Right".into(), shift: true, ..Default::default() }).is_empty());
+        assert_eq!(e.boxr.unwrap().x, 111.0);
+        // a selected shape: the arrows move it and Delete removes it, the picture stays
+        e.doc.shapes.push(Shape { kind: Kind::Step { at: (115.0, 115.0), n: 1 }, color: [255, 0, 0, 255], size: 4.0, fill: true, shadow: false });
+        e.sel = vec![0];
+        assert!(e.key(&k("Right")).is_empty());
+        assert!(e.key(&k("Delete")).iter().all(|f| !matches!(f, Fx::LibDelete)));
+        assert!(e.doc.shapes.is_empty());
     }
     /// a library picture (22 Nov 2026): only the picture, a drag draws nothing, the wheel zooms, a zoomed-in drag
     /// moves it, Crop brings the box back, and the undo steps survive closing it
