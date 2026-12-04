@@ -233,6 +233,8 @@ pub struct App {
     outs: Vec<Out>,
     /// the one editor of the frozen screen(s)
     ed: Option<Editor>,
+    /// what Delete in a Library picture put in the trash, newest last (Ctrl+Z puts it back and opens it again)
+    lib_trash: Vec<(String, crate::undo::Step)>,
     /// where each monitor showing it sits in its picture
     parts: Vec<Part>,
     /// the last pointer move (joined-screen px): the same again is skipped
@@ -330,6 +332,7 @@ impl App {
             cfg,
             outs: vec![],
             ed: None,
+            lib_trash: vec![],
             parts: vec![],
             last_move: (-1.0, -1.0),
             layer_img: None,
@@ -1364,6 +1367,7 @@ impl App {
                 Fx::Close => self.close_keep(),
                 Fx::LibStep(step) => self.lib_step(i, step),
                 Fx::LibDelete => self.lib_delete(i),
+                Fx::LibUndo => self.lib_undo(i),
                 Fx::NewBox => {
                     if let Some(e) = self.ed.as_mut() {
                         e.reset_box();
@@ -1993,7 +1997,11 @@ impl App {
         let next = library::neighbour(&id, 1).or_else(|| library::neighbour(&id, -1));
         let saved = self.sess.as_ref().map(|s| s.saved.clone()).unwrap_or_default();
         match library::delete_capture(&id, &saved) {
-            Ok(_) => {
+            Ok(moved) => {
+                self.lib_trash.push((id.clone(), crate::undo::Step { keys: vec![id.clone()], ids: vec![id.clone()], moved }));
+                if self.lib_trash.len() > 30 {
+                    self.lib_trash.remove(0);
+                }
                 // delete_capture also stops any write still queued for it
                 self.sess = None;
                 crate::log::line("library", "deleted in the editor with Delete");
@@ -2011,6 +2019,26 @@ impl App {
             }
             Err(e) => self.toast(i, &format!("Not deleted: {e}")),
         }
+    }
+
+    /// Ctrl+Z after Delete: the picture comes back out of the trash to its old place in the Library and opens again
+    /// (the one on screen keeps its edits, like Left / Right)
+    fn lib_undo(&mut self, i: usize) {
+        let Some((id, step)) = self.lib_trash.pop() else { return };
+        library::unforget(&id);
+        let (n, err) = crate::undo::put_back_step(&step);
+        // the Library window's own Ctrl+Z may have put it back already: then it's simply opened
+        if !library::dir(&id).exists() {
+            self.toast(i, &format!("Couldn't put it back: {}", err.unwrap_or_default()));
+            return;
+        }
+        crate::log::line("library", "put back in the editor with Ctrl+Z");
+        if self.browsing().is_some() {
+            self.settle_all();
+            self.store_async(false);
+        }
+        self.edit_library(&id);
+        self.toast(i, if n > 0 && err.is_some() { "Put back, but not its saved picture" } else { "Put back" });
     }
 
     /// "Save as a copy" (22 Nov 2026: there was no way to keep a version of a picture): the picture as

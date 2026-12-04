@@ -129,6 +129,8 @@ pub enum Fx {
     LibStep(i32),
     /// Delete in a picture opened from the Library (nothing selected): into the trash, on to the next one
     LibDelete,
+    /// Ctrl+Z in a Library picture with no edit left to undo: the last picture Delete put in the trash comes back
+    LibUndo,
     /// Shift+Esc: close and throw the capture away (no Restore, nothing in the library)
     Discard,
     /// Ctrl+N: drop this, pick again
@@ -1114,6 +1116,7 @@ impl Editor {
                     self.changed();
                 }
             }
+            "undo" if self.undo.is_empty() && self.lib_browse => return vec![Fx::LibUndo],
             "undo" => self.undo(),
             "redo" => self.redo(),
             "hide_bars" => {
@@ -1643,10 +1646,14 @@ mod tests {
         assert!(matches!(e.key(&k("Right"))[..], [Fx::LibStep(1)]));
         assert!(matches!(e.key(&k("Left"))[..], [Fx::LibStep(-1)]));
         assert!(matches!(e.key(&k("Delete"))[..], [Fx::LibDelete]));
+        // the arrow move above is an edit: Ctrl+Z takes that back first
+        assert!(e.action("undo").is_empty());
+        // nothing left to take back: Ctrl+Z brings back the picture Delete took away
+        assert!(matches!(e.action("undo")[..], [Fx::LibUndo]));
         assert!(e.key(&KeyEv { key: "Delete".into(), repeat: true, ..Default::default() }).is_empty());
         // Shift + arrow still moves the box (10 px), Up / Down too
         assert!(e.key(&KeyEv { key: "Right".into(), shift: true, ..Default::default() }).is_empty());
-        assert_eq!(e.boxr.unwrap().x, 111.0);
+        assert_eq!(e.boxr.unwrap().x, 110.0);
         // a selected shape: the arrows move it and Delete removes it, the picture stays
         e.doc.shapes.push(Shape { kind: Kind::Step { at: (115.0, 115.0), n: 1 }, color: [255, 0, 0, 255], size: 4.0, fill: true, shadow: false });
         e.sel = vec![0];
