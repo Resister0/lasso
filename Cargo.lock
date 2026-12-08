@@ -2464,6 +2464,7 @@ dependencies = [
  "ring",
  "rustls",
  "rxing",
+ "same-file",
  "serde",
  "serde_json",
  "slint",

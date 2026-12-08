@@ -214,17 +214,13 @@ pub fn relink_old() {
 
 fn same_file_bytes(a: &Path, b: &Path) -> bool {
     let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else { return false };
-    ma.len() == mb.len() && !already_linked(&ma, &mb) && std::fs::read(a).ok() == std::fs::read(b).ok()
+    ma.len() == mb.len() && !already_linked(a, b) && std::fs::read(a).ok() == std::fs::read(b).ok()
 }
 
-#[cfg(unix)]
-fn already_linked(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    a.dev() == b.dev() && a.ino() == b.ino()
-}
-#[cfg(not(unix))]
-fn already_linked(_: &std::fs::Metadata, _: &std::fs::Metadata) -> bool {
-    false
+/// Two names of one file (a hard link). 8 Dec 2026: Windows answered "no" every time (only Unix compared), so an old
+/// copy that was already a link would be linked again and the Windows test failed; same-file asks Windows too.
+fn already_linked(a: &Path, b: &Path) -> bool {
+    same_file::is_same_file(a, b).unwrap_or(false)
 }
 
 /// `dst` becomes a link to `src`: the link is made next to it first, then takes its place (never a moment without it)
