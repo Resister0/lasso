@@ -10,6 +10,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("save_dir", ""),
     ("name_pattern", "Lasso {yyyy}-{MM}-{dd} {HH}.{mm}.{ss}"),
     ("format", "png"),
+    // what the colour picker copies: hex (#14a38b) | rgb | hsl
+    ("colour_format", "hex"),
     ("delay", "0"),
     // the Settings / Library window's size: 0 = Auto (bigger on big screens), else a percent (uiscale.rs)
     ("ui_scale", "0"),

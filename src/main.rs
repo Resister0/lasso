@@ -17,21 +17,26 @@ mod echo_link;
 mod editor;
 mod export;
 mod clouds;
+mod colour;
 mod gamepics;
 mod glide;
 mod ipc;
 mod keys;
 mod library;
 mod log;
+mod marks;
+mod freeform;
 mod ocr;
 mod paths;
 mod ping;
+mod qr;
 mod shapes;
 mod scroll;
 mod share;
 mod sound;
 mod theme;
 mod tidy;
+mod translate;
 mod update;
 mod uiscale;
 mod undo;
@@ -628,6 +633,7 @@ fn daemon(first: Option<String>) {
         let c = &app.borrow().cfg;
         library::prune(c.num("keep_count").max(1) as usize, c.num("keep_days"));
     }
+    crate::echo_link::relink_old();
     let had_cmd = first.is_some();
     if let Some(c) = first {
         let _ = slint::invoke_from_event_loop(move || handle(&c));

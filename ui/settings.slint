@@ -196,6 +196,8 @@ export global SS {
     in-out property <string> name-pattern;
     in-out property <string> name-example;
     in-out property <int> format;
+    // the colour picker copies: 0 #hex, 1 rgb(), 2 hsl()
+    in-out property <int> colour-format;
     in-out property <bool> fits-discord;
     // "Also show in Echo": the switch, and Echo's Screenshots folder ("" = Echo isn't on this PC: no row)
     in-out property <bool> echo-shots;
@@ -386,9 +388,9 @@ export component SettingsView inherits Rectangle {
                         padding-left: 10px;
                         Text { text: "YOUR PICTURES"; font-size: 11px; font-weight: 700; letter-spacing: 0.9px; color: T.dim; height: 26px; vertical-alignment: bottom; }
                     }
-                    NavBtn { label: "Saving & copying"; icon: "M12 3v12M7 10l5 5l5-5M4 21h16"; on: Find.q == "" && root.active == "done"; faded: Find.q != ""; clicked => { Find.q = ""; root.go("done"); } }
+                    NavBtn { label: "Saving & copying"; icon: "M12 4v11 M7 10l5 5 5-5 M5 20h14"; on: Find.q == "" && root.active == "done"; faded: Find.q != ""; clicked => { Find.q = ""; root.go("done"); } }
                     NavBtn { label: "Library"; icon: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"; on: Find.q == "" && root.active == "library"; faded: Find.q != ""; clicked => { Find.q = ""; root.go("library"); } }
-                    NavBtn { label: "Share links"; icon: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"; on: Find.q == "" && root.active == "share"; faded: Find.q != ""; clicked => { Find.q = ""; root.go("share"); } }
+                    NavBtn { label: "Share links"; icon: "M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1 M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"; on: Find.q == "" && root.active == "share"; faded: Find.q != ""; clicked => { Find.q = ""; root.go("share"); } }
                     Rectangle { height: 6px; }
                     HorizontalLayout {
                         padding-left: 10px;
@@ -564,7 +566,7 @@ Card {
                         }
                     }
                     done-s := VerticalLayout {
-                        if Find.q == "" || Find.matches(Find.q, "saving copying finishing enter done copy save link always copy fits discord 10 mb file too large sounds sound camera shutter click chime save folder file name pattern format png jpg jpeg webp echo screenshots"): VerticalLayout {
+                        if Find.q == "" || Find.matches(Find.q, "saving copying finishing enter done copy save link always copy fits discord 10 mb file too large sounds sound camera shutter click chime save folder file name pattern format png jpg jpeg webp echo screenshots colour color picker hex rgb hsl"): VerticalLayout {
                             spacing: 14px;
                             padding-bottom: 40px;
                             PageTitle { title: "Saving & copying"; sub: "What Enter does, where pictures go and what they're called."; }
@@ -634,6 +636,15 @@ Card {
                                     opts: [{ label: "PNG", value: 0 }, { label: "JPG", value: 1 }, { label: "WebP", value: 2 }];
                                     value: SS.format;
                                     picked(v) => { SS.set("format", v == 1 ? "jpg" : v == 2 ? "webp" : "png"); }
+                                }
+                            }
+                            Row {
+                                label: "Colour picker copies";
+                                Seg {
+                                    compact: true;
+                                    opts: [{ label: "#14a38b", value: 0 }, { label: "RGB", value: 1 }, { label: "HSL", value: 2 }];
+                                    value: SS.colour-format;
+                                    picked(v) => { SS.set("colour_format", v == 1 ? "rgb" : v == 2 ? "hsl" : "hex"); }
                                 }
                             }
                             if SS.echo-dir != "": Row {
@@ -1049,7 +1060,7 @@ Card {
                         }
                         }
                     }
-                    if Find.q != "" && !Find.matches(Find.q, "capture timer delay pointer mouse full screenshot monitor all magnifier zoom buttons bar under the box pin save copy link done thumbnail corner editing last tool start select saved picture replace copy keys keyboard shortcut shortcuts editor frozen screen reset default change tool undo redo copy save global hotkeys hotkey keys print screen capture area full window repeat restore delete last kde shortcuts enter done copy save link always copy fits discord 10 mb file too large save folder file name pattern format png jpg jpeg webp echo screenshots library keep last captures days what goes in used every nothing game games steam folder folders xbox nvidia medal launcher tools you see hide strip share link links sonela account sign in email echo cloud private info view once expire expiry copy picture appearance theme themes look colour color dark light teal violet coral ocean seasonal custom match system accent background start with my pc computer login autostart boot sounds sound camera shutter click chime tray about version help updates update new check upgrade channel beta dev stable privacy count daily numbers tray quit log"): Note { text: "Nothing found. Try another word, like \"theme\", \"hotkey\" or \"folder\"."; }
+                    if Find.q != "" && !Find.matches(Find.q, "capture timer delay pointer mouse full screenshot monitor all magnifier zoom buttons bar under the box pin save copy link done thumbnail corner editing last tool start select saved picture replace copy keys keyboard shortcut shortcuts editor frozen screen reset default change tool undo redo copy save global hotkeys hotkey keys print screen capture area full window repeat restore delete last kde shortcuts enter done copy save link always copy fits discord 10 mb file too large save folder file name pattern format png jpg jpeg webp echo screenshots colour color picker hex rgb hsl library keep last captures days what goes in used every nothing game games steam folder folders xbox nvidia medal launcher tools you see hide strip share link links sonela account sign in email echo cloud private info view once expire expiry copy picture appearance theme themes look colour color dark light teal violet coral ocean seasonal custom match system accent background start with my pc computer login autostart boot sounds sound camera shutter click chime tray about version help updates update new check upgrade channel beta dev stable privacy count daily numbers tray quit log"): Note { text: "Nothing found. Try another word, like \"theme\", \"hotkey\" or \"folder\"."; }
                     // room so the last section can scroll to the top
                     Rectangle { height: max(0px, sv.visible-height - about-s.preferred-height - 40px); }
                 }

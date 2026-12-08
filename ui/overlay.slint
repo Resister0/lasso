@@ -13,6 +13,12 @@ export struct BarItem {
     kbd: string,
 }
 
+// one stamp in the Emoji tool's row
+export struct EmojiItem {
+    id: string,
+    pic: image,
+}
+
 export struct ToolItem {
     id: string,
     icon: string,
@@ -92,6 +98,10 @@ export component Overlay inherits Window {
     in property <length> uby: root.by;
     in property <length> ubw: root.bw;
     in property <length> ubh: root.bh;
+    // Free shape: the outline (an SVG path in px on this monitor), the dim between it and the box, still drawing?
+    in property <string> free-line;
+    in property <string> free-dim;
+    in property <bool> free-drawing;
     // Pick phase (no tools yet) / the box is being dragged out
     in property <bool> picking: true;
     in property <bool> dragging;
@@ -119,6 +129,10 @@ export component Overlay inherits Window {
     in property <int> color-idx: 0;
     in property <bool> has-color: true;
     in property <bool> has-size: true;
+    // the Emoji tool: its stamps and the one it puts down next
+    in property <bool> has-emoji;
+    in property <[EmojiItem]> emojis;
+    in property <string> emoji;
     in property <bool> has-fill;
     in property <bool> has-shadow;
     in property <float> size-v: 4;
@@ -140,7 +154,8 @@ export component Overlay inherits Window {
     property <bool> bar-any: root.bar-items.length > 0;
     pure function bar-icon(id: string) -> string {
         return id == "pin" ? I.pin : id == "save" || id == "save_copy" ? I.save : id == "save_as" ? I.folder
-            : id == "copy" || id == "copy_stay" ? I.copy : id == "copy_save" ? I.save : id == "copy_text" ? I.ocr
+            : id == "copy" || id == "copy_stay" ? I.copy : id == "copy_save" ? I.save : id == "copy_text" || id == "translate" ? I.ocr
+            : id == "qr" ? I.library
             : id == "link" ? I.link : id == "redact" ? I.blur : id == "background" ? I.rect
             : id == "scroll" ? I.arrow : id == "new_box" ? I.crop : id == "last_box" ? I.restore
             : id == "whole_screen" ? I.crop : id == "hide_bars" ? I.spotlight : id == "undo" ? I.undo
@@ -279,6 +294,21 @@ export component Overlay inherits Window {
         Rectangle { x: root.bx + root.bw; y: root.by; width: max(0px, root.width - root.bx - root.bw); height: root.bh; background: #000000a8; }
     }
 
+    // a free shape: the part of the box outside the outline is dimmed like the rest of the screen
+    if root.free-dim != "": Path {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.height / 1px;
+        commands: root.free-dim;
+        fill: #000000a8;
+        fill-rule: evenodd;
+    }
+
     // --- the canvas: every pointer event that isn't on a bar -----------------------------------------------
     canvas := TouchArea {
         pointer-event(e) => {
@@ -300,7 +330,33 @@ export component Overlay inherits Window {
     }
 
     // --- the box, selection, caret -----------------------------------------------------------------------
-    if root.has-box && !root.only-box: Rectangle {
+    if root.free-line != "": Path {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.height / 1px;
+        commands: root.free-line;
+        stroke: #000000aa;
+        stroke-width: 4px;
+    }
+    if root.free-line != "": Path {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.height / 1px;
+        commands: root.free-line;
+        stroke: B.accent;
+        stroke-width: 2px;
+    }
+    if root.has-box && !root.only-box && !root.free-drawing: Rectangle {
         x: root.bx - 1px;
         y: root.by - 1px;
         width: root.bw + 2px;
@@ -463,7 +519,7 @@ export component Overlay inherits Window {
             x: 14px;
             spacing: 16px;
             alignment: center;
-            Text { text: root.mode == 2 ? "Click to take the screen" : root.mode == 1 ? "Click a window" : "Drag to pick"; color: B.muted; font-size: 13px; vertical-alignment: center; }
+            Text { text: root.mode == 2 ? "Click to take the screen" : root.mode == 1 ? "Click a window" : root.mode == 3 ? "Draw round what you want" : "Drag to pick"; color: B.muted; font-size: 13px; vertical-alignment: center; }
             if root.mode == 0: HorizontalLayout { spacing: 6px; Kbd { text: "Tab"; } Text { text: "click a window"; color: B.muted; font-size: 13px; vertical-alignment: center; } }
             HorizontalLayout { spacing: 6px; Text { text: "hold"; color: B.muted; font-size: 13px; vertical-alignment: center; } Kbd { text: "Space"; } Text { text: "move box"; color: B.muted; font-size: 13px; vertical-alignment: center; } }
             HorizontalLayout { spacing: 6px; Kbd { text: "←↑→↓"; } Text { text: "nudge"; color: B.muted; font-size: 13px; vertical-alignment: center; } }
@@ -557,7 +613,7 @@ export component Overlay inherits Window {
                 seg := HorizontalLayout {
                     padding: 2px;
                     spacing: 2px;
-                    for m[i] in ["Area", "Window", "Screen"]: Rectangle {
+                    for m[i] in ["Area", "Window", "Screen", "Free"]: Rectangle {
                         width: mt.preferred-width + 20px;
                         border-radius: 5px;
                         background: i == root.mode ? B.accent : mta.has-hover ? B.hover : transparent;
@@ -670,6 +726,21 @@ export component Overlay inherits Window {
                 }
                 Kbd { y: (parent.height - self.height) / 2; text: "1–8"; }
             }
+            if root.has-emoji: HorizontalLayout {
+                spacing: 2px;
+                for e in root.emojis: Rectangle {
+                    width: 26px;
+                    Rectangle {
+                        y: (parent.height - 26px) / 2;
+                        height: 26px;
+                        border-radius: 6px;
+                        background: e.id == root.emoji ? B.accent.with-alpha(0.22) : eta.has-hover ? B.hover : transparent;
+                        Image { x: 4px; y: 4px; width: 18px; height: 18px; source: e.pic; }
+                        eta := TouchArea { clicked => { root.cmd("emoji:" + e.id); } }
+                    }
+                }
+            }
+            if root.has-emoji && root.has-size: Rectangle { width: 1px; Rectangle { y: 11px; height: parent.height - 22px; background: B.line; } }
             if root.has-color && root.has-size: Rectangle { width: 1px; Rectangle { y: 11px; height: parent.height - 22px; background: B.line; } }
             if root.has-size: HorizontalLayout {
                 spacing: 6px;

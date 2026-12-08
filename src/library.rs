@@ -44,6 +44,9 @@ pub struct State {
     /// the undo steps (box + shapes, oldest first): Ctrl+Z still works after the picture is opened again (22 Nov 2026)
     #[serde(default)]
     pub history: Vec<(Option<R>, Vec<Shape>)>,
+    /// Free shape: the outline relative to the box (freeform.rs); none = the whole box
+    #[serde(default)]
+    pub outline: Option<Vec<(f32, f32)>>,
 }
 
 pub struct Item {
@@ -467,9 +470,14 @@ pub fn delete_capture(id: &str, extra_saved: &[String]) -> Result<Vec<crate::und
     }
     let own = st.as_ref().map(|s| s.source.clone()).filter(|s| !s.is_empty() && has_original(id));
     let mut moved = vec![];
+    // its picture in Echo's Screenshots goes with it (Ctrl+Z puts it back too)
+    let echo = crate::echo_link::forget(id);
     let d = dir(id);
     if d.exists() {
         moved.push(trash_to(&d)?);
+    }
+    if let Some(t) = echo.and_then(|p| trash_to(&p).ok()) {
+        moved.push(t);
     }
     for s in saved {
         if own.as_deref() == Some(s.as_str()) {
@@ -539,7 +547,11 @@ pub fn finished(id: &str) -> Result<Pic, String> {
     let (w, h) = (base.w as i32, base.h as i32);
     let b = st.boxr.map(|r| r.ir().clamp(w, h)).filter(|r| !r.is_empty()).unwrap_or(crate::shapes::IR { x: 0, y: 0, w, h });
     let doc = crate::shapes::Doc { base: Arc::new(base), shapes: st.shapes, images };
-    Ok(crate::shapes::flatten(&doc, b))
+    let mut pic = crate::shapes::flatten(&doc, b);
+    if let (Some(rel), Some(r)) = (st.outline.as_ref(), st.boxr) {
+        crate::freeform::cut(&mut pic, &crate::freeform::to_box(&crate::freeform::in_box(rel, &r), &b.f()));
+    }
+    Ok(pic)
 }
 
 /// "Back to original": the saved file gets the untouched picture again (the box without any shape)

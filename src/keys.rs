@@ -51,7 +51,10 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("step", "Number step (1, 2, 3...)", &["N", "Alt+8"]),
     ("blur", "Blur / pixelate (B again switches)", &["B", "Alt+9"]),
     ("spotlight", "Spotlight", &["S", "Alt+0"]),
-    ("picker", "Colour picker (copies #rrggbb, draws with it)", &["I"]),
+    ("picker", "Colour picker (copies the colour, draws with it)", &["I"]),
+    ("measure", "Ruler (length, width x height, angle)", &["M"]),
+    ("magnify", "Magnifier (round zoom bubble; size = zoom)", &["Z"]),
+    ("emoji", "Emoji stamp", &["J"]),
     ("color1", "Colour 1", &["1"]),
     ("color2", "Colour 2", &["2"]),
     ("color3", "Colour 3", &["3"]),
@@ -70,6 +73,8 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("copy", "Copy the picture", &["Ctrl+C"]),
     ("copy_text", "Copy the text in it (OCR)", &["Ctrl+Shift+C"]),
     ("redact", "Find and blur emails, numbers, keys", &["Ctrl+Shift+R"]),
+    ("qr", "Read a QR code or barcode (copies its text)", &["Q"]),
+    ("translate", "Translate the text in it (opens Google Translate)", &["Ctrl+Shift+T"]),
     ("paste", "Paste a picture as a shape", &["Ctrl+V"]),
     ("save", "Save (no dialog)", &["Ctrl+S"]),
     ("save_as", "Save as...", &["Ctrl+Shift+S"]),
@@ -101,15 +106,15 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("done", "Done (the main action)", &["Return"]),
     ("close", "Close (Restore brings it back)", &["Escape"]),
     ("discard", "Throw it away (no Restore, not in the library)", &["Shift+Escape"]),
-    ("mode", "Area / Window / Screen", &["Tab"]),
-    ("mode_back", "Area / Window / Screen, backwards", &["Shift+Tab"]),
+    ("mode", "Area / Window / Screen / Free shape", &["Tab"]),
+    ("mode_back", "Area / Window / Screen / Free shape, backwards", &["Shift+Tab"]),
     ("keys", "Show all keys", &["?", "F1"]),
 ];
 
 /// Every action that can be a button in the bar under the box (Settings > Capture > "Buttons under the box";
 /// 21 Nov 2026: every action can be added or removed). (id, button text).
 /// The id is the editor action, so a button does exactly what its key does.
-pub const BAR_ACTIONS: [(&str, &str); 23] = [
+pub const BAR_ACTIONS: [(&str, &str); 25] = [
     ("pin", "Pin"),
     ("save", "Save"),
     ("save_as", "Save as"),
@@ -118,6 +123,8 @@ pub const BAR_ACTIONS: [(&str, &str); 23] = [
     ("copy_stay", "Copy, keep editing"),
     ("copy_save", "Copy + save"),
     ("copy_text", "Copy text"),
+    ("translate", "Translate"),
+    ("qr", "Read QR code"),
     ("link", "Share link"),
     ("redact", "Redact"),
     ("background", "Background"),

@@ -148,3 +148,9 @@ mod tests {
         assert_eq!(super::url_decode("/a%20b"), "/a b");
     }
 }
+
+/// A web page in the default browser (Explorer hands a URL on to it on Windows)
+pub fn open_url(url: &str) {
+    let opener = if cfg!(windows) { "explorer" } else { "xdg-open" };
+    let _ = std::process::Command::new(opener).arg(url).spawn();
+}

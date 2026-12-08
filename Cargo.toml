@@ -43,6 +43,8 @@ base64 = "0.23"
 # in the build through rustls) and unpacked (zip, the same crate + features as Echo)
 ring = "0.17"
 zip = { version = "9", default-features = false, features = ["deflate"] }
+# QR codes and barcodes in the box (src/qr.rs): the Rust port of ZXing, only its readers (no image crate, no writers)
+rxing = { version = "0.9", default-features = false, features = ["qrcode", "oned", "datamatrix", "pdf417", "aztec", "decoders", "multi_barcode_readers", "encoding_rs"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
@@ -118,3 +120,7 @@ strip = true
 opt-level = 2
 [profile.dev]
 opt-level = 1
+
+[dev-dependencies]
+# the QR tests make their codes with ZXing's writers (only in test builds)
+rxing = { version = "0.9", default-features = false, features = ["qrcode", "oned", "decoders", "multi_barcode_readers", "encoders", "encoding_rs"] }

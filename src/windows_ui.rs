@@ -188,6 +188,11 @@ fn fill_settings(w: &LassoWindow, listening: &str) {
         "webp" => 2,
         _ => 0,
     });
+    w.global::<SS>().set_colour_format(match crate::colour::Fmt::from_cfg(c.get("colour_format")) {
+        crate::colour::Fmt::Hex => 0,
+        crate::colour::Fmt::Rgb => 1,
+        crate::colour::Fmt::Hsl => 2,
+    });
     w.global::<SS>().set_fits_discord(c.on("fits_discord"));
     w.global::<SS>().set_echo_shots(c.on("echo_shots"));
     w.global::<SS>().set_echo_dir(sh(crate::echo_link::shots_dir().map(|d| crate::util::scrub_home(&d.to_string_lossy())).unwrap_or_default()));

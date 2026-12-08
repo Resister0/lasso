@@ -52,7 +52,13 @@ fn to_image(pic: &Pic) -> image::RgbaImage {
 }
 
 pub fn jpeg(pic: &Pic, q: u8) -> Vec<u8> {
-    let rgb = image::DynamicImage::ImageRgba8(to_image(pic)).to_rgb8();
+    // JPEG has no see-through: a free shape's outside becomes white (premultiplied: add what's missing to 255)
+    let rgb = image::RgbImage::from_raw(
+        pic.w,
+        pic.h,
+        pic.px.chunks_exact(4).flat_map(|p| { let w = 255 - p[3]; [p[0].saturating_add(w), p[1].saturating_add(w), p[2].saturating_add(w)] }).collect(),
+    )
+    .unwrap_or_default();
     let mut out = std::io::Cursor::new(Vec::new());
     let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, q);
     let _ = rgb.write_with_encoder(enc);

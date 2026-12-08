@@ -281,7 +281,7 @@ pub struct App {
 
 pub type AppRc = Rc<RefCell<App>>;
 
-const TOOL_ICONS: [&str; 13] = [
+const TOOL_ICONS: [&str; 16] = [
     "M4 4l7 17l2.5-7.5L21 11z",
     "M6 2v4M2 6h4M6 6l3 3M14 4h6v6M20 14v6h-6M10 20H4v-6",
     "M3 21c3-1 4-3 6-6s5-9 8-10s3 2 1 4s-7 5-9 8s-1 4 2 3",
@@ -295,8 +295,41 @@ const TOOL_ICONS: [&str; 13] = [
     "M3 3h6v6H3zM15 3h6v6h-6zM9 9h6v6H9zM3 15h6v6H3zM15 15h6v6h-6z",
     "M8 12a4 4 0 1 0 8 0a4 4 0 1 0-8 0zM12 2v3M12 19v3M2 12h3M19 12h3",
     "M2 22l1-1h3l9-9M3 21v-3l9-9M15 6l3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3z",
+    // ruler: a slanted bar with marks
+    "M3 17L17 3l4 4L7 21zM7 13l2 2M10 10l2 2M13 7l2 2",
+    // magnifier: the same lens with a plus as Tidy's Look closer
+    "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM20 20l-4-4M11 8v6M8 11h6",
+    // emoji: a smiling face
+    "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0zM8 14a4.5 4.5 0 0 0 8 0M9 9h.1M15 9h.1",
 ];
 const OCR_ICON: &str = "M4 7V4h16v3M9 20h6M12 4v16M3 14h4M17 14h4";
+// three finder squares and a few dots, like a QR code
+const QR_ICON: &str = "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 18h2v2h-2zM14 18h2v2h-2zM18 14h2v2h-2z";
+
+/// What the text read from the box is for
+#[derive(Clone, Copy, PartialEq)]
+enum Read {
+    Copy,
+    Redact,
+    Translate,
+}
+
+/// The Emoji tool's row: every stamp as a small picture, made once
+fn emoji_model() -> ModelRc<crate::EmojiItem> {
+    thread_local! {
+        static M: ModelRc<crate::EmojiItem> = ModelRc::new(VecModel::from(
+            crate::marks::EMOJI
+                .iter()
+                .filter_map(|(id, _)| {
+                    let p = crate::marks::emoji_pic(id)?;
+                    let img = Image::from_rgba8_premultiplied(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&p.px, p.w, p.h));
+                    Some(crate::EmojiItem { id: sh(*id), pic: img })
+                })
+                .collect::<Vec<_>>(),
+        ));
+    }
+    M.with(|m| m.clone())
+}
 
 fn sh(s: impl Into<SharedString>) -> SharedString {
     s.into()
@@ -386,6 +419,7 @@ impl App {
             });
         }
         v.push(crate::ToolItem { id: sh("copy_text"), icon: sh(OCR_ICON), key: sh(self.keymap.first("copy_text").replace("Ctrl ", "")), name: sh("Copy text (OCR)"), sep: false });
+        v.push(crate::ToolItem { id: sh("qr"), icon: sh(QR_ICON), key: sh(self.keymap.first("qr")), name: sh(format!("Read QR code  ·  {}", self.keymap.all("qr"))), sep: false });
         self.tools_model = ModelRc::new(VecModel::from(v));
         let item = |id: &str| crate::BarItem { id: sh(id), text: sh(keys::bar_text(id)), kbd: sh(self.keymap.first(id)) };
         let ids = keys::bar_list(self.cfg.get("bar"));
@@ -1001,6 +1035,7 @@ impl App {
             boxr,
             shapes,
             mode: Some(e.mode),
+            outline: e.outline.clone(),
             output: out_i.map(|i| self.outs[i].info.name.clone()).unwrap_or_default(),
             saved: sess.saved.clone(),
             source: sess.source.clone(),
@@ -1153,8 +1188,10 @@ impl App {
         if kind == 1 {
             self.last_move = g;
         }
+        let cf = crate::colour::Fmt::from_cfg(self.cfg.get("colour_format"));
         let Some(ed) = self.ed.as_mut() else { return };
         ed.ui_scale = sc;
+        ed.colour_fmt = cf;
         let fx = match kind {
             0 => ed.pointer_down(g.0, g.1, button as u8),
             1 => {
@@ -1214,7 +1251,9 @@ impl App {
         // Esc acts on its RELEASE: closing on the press gave the key-up (or a synthetic press) to the app behind -
         // a full-screen browser left full screen, games react to Esc going up (21 Nov 2026)
         let Some(ev) = esc_gate(&mut self.esc_down, ev, pressed) else { return };
+        let cf = crate::colour::Fmt::from_cfg(self.cfg.get("colour_format"));
         let Some(ed) = self.ed.as_mut() else { return };
+        ed.colour_fmt = cf;
         if !pressed && !ev.is("Escape") {
             ed.key_up(&ev);
             return;
@@ -1414,8 +1453,10 @@ impl App {
                     };
                     self.toast(i, if on { "Background on: copy / save add padding + shadow" } else { "Background off" });
                 }
-                Fx::CopyText => self.ocr(i, false),
-                Fx::Redact => self.ocr(i, true),
+                Fx::CopyText => self.ocr(i, Read::Copy),
+                Fx::Redact => self.ocr(i, Read::Redact),
+                Fx::Translate => self.ocr(i, Read::Translate),
+                Fx::Qr => self.qr(i),
                 Fx::Paste => self.paste(i),
                 Fx::Open => {
                     self.close_keep();
@@ -1615,7 +1656,9 @@ impl App {
         self.store_async(false);
     }
 
-    fn ocr(&mut self, _i: usize, redact: bool) {
+    fn ocr(&mut self, _i: usize, what: Read) {
+        let redact = what == Read::Redact;
+        let translate_key = self.keymap.first("translate");
         let i = self.ui_out();
         let Some(pic) = self.ed.as_ref().and_then(|e| e.flatten()) else { return };
         let off = self.ed.as_ref().and_then(|e| e.boxr).map(|b| (b.x, b.y)).unwrap_or((0.0, 0.0));
@@ -1644,13 +1687,40 @@ impl App {
                                 let text = crate::ocr::text(&words);
                                 if text.trim().is_empty() {
                                     a.toast(i, "No text found");
+                                } else if what == Read::Translate {
+                                    crate::util::open_url(&crate::translate::url(&text, &crate::translate::system_lang()));
+                                    a.toast(i, &format!("Opened the text in Google Translate ({} words)", words.len()));
                                 } else {
                                     crate::clipboard::set_text(&text);
-                                    a.toast(i, &format!("Copied the text ({} words)", words.len()));
+                                    // the toast says how to translate it, so the key is found
+                                    let hint = if translate_key.is_empty() { String::new() } else { format!(" · {translate_key} translates it") };
+                                    a.toast(i, &format!("Copied the text ({} words){hint}", words.len()));
                                 }
                             }
                         }
                     }
+                })
+            });
+        });
+    }
+
+    /// Q: every QR code / barcode in the box, text to the clipboard (src/qr.rs)
+    fn qr(&mut self, _i: usize) {
+        let i = self.ui_out();
+        let Some(pic) = self.ed.as_ref().and_then(|e| e.flatten()) else { return };
+        self.outs[i].comp.set_busy(true);
+        self.outs[i].comp.set_busy_text(sh("Looking for codes..."));
+        let key = self.outs[i].info.key;
+        std::thread::spawn(move || {
+            let codes = crate::qr::read(&pic);
+            let _ = slint::invoke_from_event_loop(move || {
+                crate::with_app(|a| {
+                    let Some(i) = a.outs.iter().position(|o| o.info.key == key) else { return };
+                    a.outs[i].comp.set_busy(false);
+                    if !codes.is_empty() {
+                        crate::clipboard::set_text(&crate::qr::clip_text(&codes));
+                    }
+                    a.toast(i, &crate::qr::toast(&codes));
                 })
             });
         });
@@ -1769,6 +1839,29 @@ impl App {
         let mouse_in = e.mouse_in && (!multi || (m.0 >= 0.0 && m.1 >= 0.0 && m.0 < p.w && m.1 < p.h));
         c.set_mouse_in(mouse_in);
         c.set_mode(e.mode.index());
+        // free shape: the outline on this monitor (logical px)
+        let drawing = e.free_drawing();
+        c.set_free_drawing(drawing.is_some());
+        let outline = drawing.map(|d| d.to_vec()).or_else(|| e.outline_px());
+        match outline.filter(|o| o.len() > 1) {
+            Some(o) => {
+                let pts: Vec<(f32, f32)> = o.iter().map(|p| v.to_screen(*p)).map(|p| (lg(p.0), lg(p.1))).collect();
+                c.set_free_line(sh(crate::freeform::path_cmds(&pts, drawing.is_none())));
+                // the dim needs the box the outline belongs to: not while a new outline is drawn next to an old box
+                match e.boxr.filter(|_| drawing.is_none() || e.phase == Phase::Pick) {
+                    Some(b) if pts.len() > 2 && !e.lib_view => {
+                        let r = v.rect(&b);
+                        let (x0, y0, x1, y1) = (lg(r.x), lg(r.y), lg(r.x + r.w), lg(r.y + r.h));
+                        c.set_free_dim(sh(crate::freeform::dim_cmds(x0, y0, x1, y1, &pts)));
+                    }
+                    _ => c.set_free_dim(sh("")),
+                }
+            }
+            None => {
+                c.set_free_line(sh(""));
+                c.set_free_dim(sh(""));
+            }
+        }
         match box_here {
             Some(b) => {
                 let r = v.rect(&b);
@@ -1833,6 +1926,12 @@ impl App {
         c.set_has_size(sel_tool.has_size());
         c.set_has_fill(sel_tool.has_fill());
         c.set_has_shadow(sel_tool.has_shadow());
+        c.set_has_emoji(sel_tool == Tool::Emoji);
+        if sel_tool == Tool::Emoji {
+            c.set_emojis(emoji_model());
+            let now = if e.sel.len() == 1 { if let Kind::Emoji { id, .. } = &e.doc.shapes[e.sel[0]].kind { id.clone() } else { e.emoji.clone() } } else { e.emoji.clone() };
+            c.set_emoji(sh(now));
+        }
         let (lo, hi, _) = sel_tool.size_range();
         c.set_size_lo(lo);
         c.set_size_hi(hi);
@@ -1840,6 +1939,7 @@ impl App {
         c.set_size_text(sh(match sel_tool {
             Tool::Text => format!("{} px text", size as i32),
             Tool::Blur => format!("strength {}", size as i32),
+            Tool::Magnify => format!("{size:.1}× zoom"),
             _ => format!("{} px", size as i32),
         }));
         c.set_fill(fill);
@@ -1951,6 +2051,7 @@ impl App {
                 ed.doc.images = imgs;
                 ed.doc.shapes = st.shapes.clone();
                 ed.boxr = st.boxr.or(Some(ed.pic_rect()));
+                ed.outline = st.outline.clone().filter(|_| st.boxr.is_some());
                 ed.phase = Phase::Edit;
                 ed.mode = st.mode.unwrap_or(Mode::Area);
                 // the picture alone, fitted; Select (a drag draws nothing); last time's undo steps
@@ -3054,6 +3155,9 @@ fn shape_tool(k: &Kind) -> Option<Tool> {
         Kind::Step { .. } => Tool::Step,
         Kind::Blur { .. } => Tool::Blur,
         Kind::Spotlight { .. } => Tool::Spotlight,
+        Kind::Measure { .. } => Tool::Measure,
+        Kind::Magnify { .. } => Tool::Magnify,
+        Kind::Emoji { .. } => Tool::Emoji,
         Kind::Image { .. } => return None,
     })
 }
@@ -3061,10 +3165,10 @@ fn shape_tool(k: &Kind) -> Option<Tool> {
 /// The ? sheet: every key in sections, spread over 3 columns (sections stay together)
 fn key_sheet(km: &Keymap) -> Vec<crate::KeyRow> {
     let sections: [(&str, &[&str]); 5] = [
-        ("Tools", &["select", "crop", "pen", "highlight", "line", "arrow", "rect", "ellipse", "text", "step", "blur", "spotlight", "picker"]),
+        ("Tools", &["select", "crop", "pen", "highlight", "line", "arrow", "rect", "ellipse", "text", "step", "blur", "spotlight", "picker", "measure", "magnify", "emoji"]),
         ("Colour, size, text", &["@colours", "thinner", "thicker", "take_colour", "bold", "italic"]),
         ("Shapes", &["delete", "select_all", "duplicate", "next_shape", "prev_shape", "front", "back", "undo", "redo", "paste"]),
-        ("Finish", &["done", "copy", "copy_save", "copy_stay", "save", "save_as", "pin", "link", "copy_text", "redact", "background", "close", "discard"]),
+        ("Finish", &["done", "copy", "copy_save", "copy_stay", "save", "save_as", "pin", "link", "copy_text", "translate", "qr", "redact", "background", "close", "discard"]),
         ("Box and view", &["mode", "mode_back", "whole_screen", "scroll", "last_box", "new_box", "hide_bars", "zoom_in", "zoom_out", "zoom_fit", "zoom_100", "open", "library", "keys"]),
     ];
     let mut groups: Vec<Vec<crate::KeyRow>> = vec![];

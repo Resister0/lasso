@@ -97,8 +97,8 @@ component Tile inherits Rectangle {
     callback band(bool);
     changed in-band => { root.band(root.in-band); }
     // icons (24 x 24, stroked)
-    property <string> i-copy: "M10 8h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2zM16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3";
-    property <string> i-link: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7";
+    property <string> i-copy: "M11 9h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1";
+    property <string> i-link: "M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1 M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1";
     // the right-click menu (24 Nov 2026): Copy and the rest; the hover Copy button stays too
     menu := PopupWindow {
         x: root.menu-x;
@@ -208,7 +208,22 @@ component Tile inherits Rectangle {
         spacing: 6px;
         Text { text: root.it.time; color: T.text; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
         Text { text: root.it.info; color: T.muted; font-size: 11.5px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-        if root.it.lib: Text { text: "✎"; color: T.accent2; font-size: 12px; vertical-alignment: center; }
+        if root.it.lib: Rectangle {
+            width: 13px;
+            Path {
+                y: (parent.height - self.height) / 2;
+                width: 13px;
+                height: 13px;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                stroke-width: 1.6px;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+                fill: transparent;
+                stroke: T.accent2;
+                commands: "M4 20h4L19 9l-4-4L4 16z M14 6l4 4";
+            }
+        }
     }
     // a shared capture: its link's actions along the bottom of the picture
     if root.it.shared: Rectangle {
@@ -266,14 +281,14 @@ component Tile inherits Rectangle {
                     changed has-hover => { root.icon-hov = self.has-hover; }
                 }
             }
-            ActBtn { icon: "M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3zM13.5 6.5l3 3"; clicked => { root.act("edit"); } hovered(h) => { root.icon-hov = h; } }
+            ActBtn { icon: "M4 20h4L19 9l-4-4L4 16z M14 6l4 4"; clicked => { root.act("edit"); } hovered(h) => { root.icon-hov = h; } }
             ActBtn { icon: root.i-copy; clicked => { root.act("copy"); } hovered(h) => { root.icon-hov = h; } }
             // Share link (24 Nov 2026): a shared one copies its link
             if root.share-on: ActBtn { icon: root.i-link; clicked => { root.act("share"); } hovered(h) => { root.icon-hov = h; } }
-            ActBtn { icon: "M12 3v12M7 10l5 5l5-5M4 21h16"; clicked => { root.act("saveas"); } hovered(h) => { root.icon-hov = h; } }
+            ActBtn { icon: "M12 4v11 M7 10l5 5 5-5 M5 20h14"; clicked => { root.act("saveas"); } hovered(h) => { root.icon-hov = h; } }
             ActBtn { icon: "M12 17v5M5 9l7-7l7 7M8 9v4l-3 4h14l-3-4V9"; clicked => { root.act("pin"); } hovered(h) => { root.icon-hov = h; } }
             ActBtn { icon: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"; clicked => { root.act("folder"); } hovered(h) => { root.icon-hov = h; } }
-            ActBtn { icon: "M4 7h16M10 11v6M14 11v6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-12M9 7V4h6v3"; clicked => { root.act("delete"); } hovered(h) => { root.icon-hov = h; } }
+            ActBtn { icon: "M3 6h18 M8 6V4h8v2 M19 6l-1 14H6L5 6"; clicked => { root.act("delete"); } hovered(h) => { root.icon-hov = h; } }
         }
     }
 }
@@ -470,7 +485,7 @@ export component LibraryView inherits Rectangle {
                     }
                 }
                 Rectangle { horizontal-stretch: 0.0001; }
-                Text { text: "Group by"; color: T.muted; font-size: 12.5px; vertical-alignment: center; }
+                Text { height: 32px; text: "Group by"; color: T.muted; font-size: 12.5px; vertical-alignment: center; }
                 Seg {
                     compact: true;
                     opts: [{ label: "Day", value: 0 }, { label: "App or game", value: 1 }];
