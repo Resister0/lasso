@@ -125,7 +125,12 @@ pub enum Input {
     Closed { win: u32 },
     /// A drag out of Lasso ended: dropped somewhere that took it, or given up
     DragDone { dropped: bool },
+    /// A screen is ready for its next picture: time to bring it up to date with the mouse
+    Frame,
 }
+
+mod cursor;
+pub use cursor::set_cursor;
 
 thread_local! {
     static NEXT_SPEC: RefCell<Option<Spec>> = const { RefCell::new(None) };
@@ -172,6 +177,15 @@ pub fn set_place(win: u32, place: Place) {
     });
 }
 
+/// Marks the frame callback that says a new place is on the screen
+const PLACED: u32 = 1 << 31;
+
+/// Is this surface still on its way to its last `set_place`? Mouse positions on it count from the old place until then.
+pub fn placing(win: u32) -> bool {
+    let soon = |t: Instant| t.elapsed() < Duration::from_millis(100);
+    with_inner(|i| i.st.borrow().surfs.iter().any(|s| s.win == win && s.placing.is_some_and(soon))).unwrap_or(false)
+}
+
 /// Click-through on / off (a pin over a game): an empty input region = every click goes to what's below
 pub fn set_click_through(win: u32, on: bool) {
     with_inner(|i| {
@@ -188,29 +202,6 @@ pub fn set_click_through(win: u32, on: bool) {
         }
         drop(st);
         let _ = i.conn.flush();
-    });
-}
-
-pub fn set_cursor(win: u32, shape: &str) {
-    with_inner(|i| {
-        let mut st = i.st.borrow_mut();
-        let s = match shape {
-            "crosshair" => CShape::Crosshair,
-            "move" => CShape::Move,
-            "pointer" => CShape::Pointer,
-            "text" => CShape::Text,
-            "nwse" => CShape::NwseResize,
-            "nesw" => CShape::NeswResize,
-            "ns" => CShape::NsResize,
-            "ew" => CShape::EwResize,
-            "grab" => CShape::Grab,
-            "grabbing" => CShape::Grabbing,
-            _ => CShape::Default,
-        };
-        if st.cursor_want.get(&win) != Some(&s) {
-            st.cursor_want.insert(win, s);
-            st.apply_cursor();
-        }
     });
 }
 
@@ -370,6 +361,9 @@ impl WindowAdapter for LWin {
     }
     fn set_size(&self, _size: slint::WindowSize) {
         // the compositor decides (configure); pins change size through set_place
+    }
+    fn internal(&self, _: i_slint_core::InternalToken) -> Option<&dyn i_slint_core::window::WindowAdapterInternal> {
+        Some(self)
     }
 }
 
@@ -660,6 +654,9 @@ impl Platform for WlPlatform {
             // 3. timers, then draw what changed
             slint::platform::update_timers_and_animations();
             i.key_repeat();
+            if i.st.borrow().surfs.iter().any(|s| s.configured && !s.frame_pending) {
+                i.hook(Input::Frame);
+            }
             i.draw_all();
             let _ = i.conn.flush();
             // 4. sleep until Wayland, another thread, a timer or key repeat
@@ -748,6 +745,8 @@ impl Inner {
                     if let Some(s) = st.surfs.iter_mut().find(|s| s.win == id) {
                         // same surface: new size / margins (pins)
                         apply_place(&s.layer, &spec.place);
+                        s.wl.frame(&self.qh, id | PLACED);
+                        s.placing = Some(Instant::now());
                         s.wl.commit();
                     }
                 }
@@ -1059,7 +1058,6 @@ struct Output {
 
 struct Buf {
     wl: WlBuffer,
-    _pool: WlShmPool,
     _fd: OwnedFd,
     ptr: *mut u8,
     len: usize,
@@ -1088,7 +1086,10 @@ impl Buf {
         }
         let pool = shm.create_pool(fd.as_fd(), len as i32, qh, ());
         let wl = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, qh, key);
-        Some(Buf { wl, _pool: pool, _fd: fd, ptr: ptr as *mut u8, len, w, h, busy: false, fresh: true, pending: None })
+        // the pool has to be given back by hand (dropping it sends nothing): until then the compositor keeps the whole
+        // picture, also after the buffer is gone - ~40 MB a capture, 5 GB after a day (20 Dec 2026)
+        pool.destroy();
+        Some(Buf { wl, _fd: fd, ptr: ptr as *mut u8, len, w, h, busy: false, fresh: true, pending: None })
     }
 }
 
@@ -1113,6 +1114,8 @@ struct Surf {
     int_scale: i32,
     size: (i32, i32),
     bufs: Vec<Buf>,
+    /// moved to a new place that isn't on the screen yet
+    placing: Option<Instant>,
     /// when it was asked for, until its first frame is on its way (the freeze time in the log)
     shown_at: Option<Instant>,
 }
@@ -1202,7 +1205,7 @@ impl St {
             wl.set_buffer_scale(int_scale);
         }
         wl.commit();
-        self.surfs.push(Surf { win, serial, wl, layer, configured: false, frame_pending: false, frac, viewport, scale120: 0, int_scale, size: (0, 0), bufs: vec![], shown_at: Some(Instant::now()) });
+        self.surfs.push(Surf { win, serial, wl, layer, configured: false, frame_pending: false, frac, viewport, scale120: 0, int_scale, size: (0, 0), bufs: vec![], placing: None, shown_at: Some(Instant::now()) });
     }
 
     fn remove_surface(&mut self, win: u32) {
@@ -1556,7 +1559,11 @@ impl Dispatch<WlSurface, u32> for St {
 impl Dispatch<WlCallback, u32> for St {
     fn event(st: &mut Self, _: &WlCallback, ev: wl_callback::Event, win: &u32, _: &Connection, _: &QueueHandle<Self>) {
         if let wl_callback::Event::Done { .. } = ev {
-            if let Some(s) = st.surfs.iter_mut().find(|s| s.win == *win) {
+            if let Some(s) = st.surfs.iter_mut().find(|s| s.win == *win & !PLACED) {
+                if *win & PLACED != 0 {
+                    s.placing = None;
+                    return;
+                }
                 s.frame_pending = false;
             }
         }

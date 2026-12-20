@@ -13,6 +13,9 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Instant;
 
+mod live;
+use live::LivePic;
+
 /// The monitor the Library asked for: "<name>" or "<name>@<x>,<y>" (the Library window's centre, physical pixels).
 /// Windows' names never matched (winit "\\.\DISPLAY1" vs Lasso's "monitor 1", 24 Nov 2026: a double-click opened the
 /// picture on the other monitor), so the point decides when the name doesn't. On Windows x / y = the physical origin.
@@ -58,8 +61,8 @@ struct Out {
     shown: bool,
     /// the picture the darkened copy (bg-dim) was made from (Arc pointer; 0 = none)
     dim_src: usize,
-    /// the shape shown as the small live picture while dragged (the layer then holds the other shapes)
-    live_idx: Option<usize>,
+    /// the shapes shown as the small live picture while dragged (the layer then holds the others)
+    live_idx: Vec<usize>,
     /// the selection handles, changed in place (a new model on every move made Slint repaint every bar after them)
     handles: Rc<VecModel<crate::Pt>>,
 }
@@ -239,10 +242,12 @@ pub struct App {
     parts: Vec<Part>,
     /// the last pointer move (joined-screen px): the same again is skipped
     last_move: (f32, f32),
+    /// the monitor of a mouse move that isn't on the screen yet (`frame` brings it there)
+    moved: Option<usize>,
     /// made once for every monitor: the drawn layer ((picture, version), image), the shapes under a dragged one
     /// (its index), the darkened picture (picture)
     layer_img: Option<((usize, u64), Image)>,
-    rest_img: Option<(usize, Image)>,
+    rest_img: Option<(Vec<usize>, Option<Image>)>,
     dim_img: Option<(usize, Image)>,
     /// the monitor the pointer is on (bars + popups without a box, Full screenshot of "this monitor")
     active: usize,
@@ -368,6 +373,7 @@ impl App {
             lib_trash: vec![],
             parts: vec![],
             last_move: (-1.0, -1.0),
+            moved: None,
             layer_img: None,
             rest_img: None,
             dim_img: None,
@@ -483,7 +489,7 @@ impl App {
                         let (w, h, sc) = (info.pw as u32, info.ph as u32, info.scale());
                         slint::Timer::single_shot(std::time::Duration::from_millis(300), move || crate::wl::prewarm(win, w, h, sc));
                     }
-                    self.outs.push(Out { info, comp, win, layer_ver: 0, shown: false, dim_src: 0, live_idx: None, handles });
+                    self.outs.push(Out { info, comp, win, layer_ver: 0, shown: false, dim_src: 0, live_idx: vec![], handles });
                 }
                 Err(e) => crate::log::line("app", &format!("overlay: {e}")),
             }
@@ -858,7 +864,7 @@ impl App {
             o.comp.set_layer(Image::default());
             o.comp.set_mag(Image::default());
             o.layer_ver = 0;
-            o.live_idx = None;
+            o.live_idx.clear();
         }
         self.layer_img = None;
         self.rest_img = None;
@@ -1094,7 +1100,7 @@ impl App {
         self.dim_img = None;
         for o in self.outs.iter_mut() {
             o.layer_ver = 0;
-            o.live_idx = None;
+            o.live_idx.clear();
         }
     }
 
@@ -1201,11 +1207,13 @@ impl App {
             2 => ed.pointer_up(g.0, g.1),
             _ => ed.double_click(g.0, g.1),
         };
-        let t = Instant::now();
-        self.sync_all();
-        if kind == 1 && std::env::var_os("LASSO_DEBUG_WL").is_some() {
-            crate::log::line("app", &format!("move sync {} us", t.elapsed().as_micros()));
+        if crate::app::live::by_frame() {
+            self.moved = Some(i);
+            if kind == 1 {
+                return;
+            }
         }
+        self.sync_all();
         self.cursor(i);
         self.run_fx(i, fx);
     }
@@ -1215,14 +1223,14 @@ impl App {
         if let Some(ed) = self.ed.as_mut() {
             ed.wheel(g.0, g.1, -d);
         }
-        self.sync_all();
+        self.sync_soon(i);
     }
 
-    fn size_set(&mut self, _i: usize, v: f32) {
+    fn size_set(&mut self, i: usize, v: f32) {
         if let Some(ed) = self.ed.as_mut() {
             ed.set_size(v);
         }
-        self.sync_all();
+        self.sync_soon(i);
     }
 
     fn command(&mut self, i: usize, c: &str) {
@@ -1322,7 +1330,7 @@ impl App {
         if let Some(i) = self.outs.iter().position(|o| o.win == win) {
             if self.ed.is_some() {
                 self.outs[i].layer_ver = 0;
-                self.outs[i].live_idx = None;
+                self.outs[i].live_idx.clear();
                 self.sync_all();
             }
         }
@@ -1335,53 +1343,7 @@ impl App {
         }
     }
 
-    fn cursor(&self, i: usize) {
-        #[cfg(target_os = "linux")]
-        {
-            let o = &self.outs[i];
-            let Some(e) = self.ed.as_ref() else { return };
-            // the pointer's monitor shows no part of the box: it looks + acts like picking there (a drag = a new box)
-            let elsewhere = self.parts.len() > 1 && self.out_at(e.view.to_screen(e.mouse)).map(|j| !self.box_here(j)).unwrap_or(false);
-            let shape = if o.comp.get_over_ui() {
-                "default"
-            } else if e.phase == Phase::Pick || elsewhere {
-                if e.mode == Mode::Area {
-                    "crosshair"
-                } else {
-                    "pointer"
-                }
-            } else {
-                let m = e.mouse;
-                let b = e.boxr.unwrap_or_default();
-                let t = 9.0 / e.view.s;
-                let near = |x: f32, y: f32| (m.0 - x).abs() <= t && (m.1 - y).abs() <= t;
-                if near(b.x, b.y) || near(b.r(), b.b()) {
-                    "nwse"
-                } else if near(b.r(), b.y) || near(b.x, b.b()) {
-                    "nesw"
-                } else if near(b.x + b.w / 2.0, b.y) || near(b.x + b.w / 2.0, b.b()) {
-                    "ns"
-                } else if near(b.x, b.y + b.h / 2.0) || near(b.r(), b.y + b.h / 2.0) {
-                    "ew"
-                } else if !b.contains(m) {
-                    "default"
-                } else {
-                    match e.tool {
-                        Tool::Select => "move",
-                        Tool::Text => "text",
-                        Tool::Picker | Tool::Step => "pointer",
-                        _ => "crosshair",
-                    }
-                }
-            };
-            crate::wl::set_cursor(o.win, shape);
-        }
-        #[cfg(not(target_os = "linux"))]
-        let _ = i;
-    }
-
     /// Does monitor `i` show a part of the box? (a box only on another monitor: this one looks like picking)
-    #[cfg(target_os = "linux")]
     fn box_here(&self, i: usize) -> bool {
         let (Some(e), Some(p)) = (self.ed.as_ref(), self.part_of(i)) else { return false };
         let Some(b) = e.boxr else { return false };
@@ -1777,39 +1739,13 @@ impl App {
             // box, not the four dark strips around it = the whole screen (20 Nov 2026: dragging felt like 60 Hz)
             self.dim_img = Some((src, rgba_image(&darkened(&e.doc.base))));
         }
-        // a shape being dragged: the layer holds the OTHER shapes (made once), the dragged one is a small picture of
-        // its own - each move repaints only that (20 Nov 2026: dragging an arrow lagged because
-        // the whole box was drawn again on every move)
-        let live = e.live_shape().zip(e.box_ir());
-        let mut live_img = None;
-        if let Some((idx, b)) = live {
-            if idx > 0 && self.rest_img.as_ref().map(|r| r.0) != Some(idx) {
-                let rest = crate::shapes::Doc { base: e.doc.base.clone(), shapes: e.doc.shapes[..idx].to_vec(), images: e.doc.images.clone() };
-                self.rest_img = Some((idx, layer_image(&rest, b)));
-            }
-            let s = &e.doc.shapes[idx];
-            let area = s.bbox().inflate(4.0).ir().intersect(&b);
-            if area.w > 0 && area.h > 0 {
-                let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(area.w as u32, area.h as u32);
-                if let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(buf.make_mut_bytes(), area.w as u32, area.h as u32) {
-                    crate::shapes::render_one(&e.doc, s, area, &mut pm);
-                }
-                live_img = Some((Image::from_rgba8_premultiplied(buf), area));
-            }
-        } else {
-            self.rest_img = None;
-            if let Some(b) = e.box_ir().filter(|_| !e.doc.shapes.is_empty()) {
-                if self.layer_img.as_ref().map(|l| l.0) != Some((src, e.version)) {
-                    self.layer_img = Some(((src, e.version), layer_image(&e.doc, b)));
-                }
-            }
-        }
+        let live = self.live_picture(src);
         for i in 0..self.outs.len() {
-            self.sync_out(i, i == ui, live.map(|l| l.0), live_img.as_ref());
+            self.sync_out(i, i == ui, live.as_ref());
         }
     }
 
-    fn sync_out(&mut self, i: usize, is_ui: bool, live: Option<usize>, live_img: Option<&(Image, crate::shapes::IR)>) {
+    fn sync_out(&mut self, i: usize, is_ui: bool, live: Option<&LivePic>) {
         let Some(p) = self.part_of(i) else { return };
         let sc = self.scale_of(i);
         let multi = self.parts.len() > 1;
@@ -1987,58 +1923,7 @@ impl App {
         } else {
             c.set_caret_show(false);
         }
-        let place_layer = |c: &Overlay, b: crate::shapes::IR| {
-            let r = v.rect(&b.f());
-            c.set_lx(lg(r.x));
-            c.set_ly(lg(r.y));
-            c.set_lw(lg(r.w));
-            c.set_lh(lg(r.h));
-        };
-        if let (Some(idx), Some(b)) = (live, e.box_ir()) {
-            if o.live_idx != Some(idx) {
-                o.live_idx = Some(idx);
-                o.layer_ver = u64::MAX;
-                match self.rest_img.as_ref().filter(|_| idx > 0) {
-                    Some((_, img)) => {
-                        c.set_layer(img.clone());
-                        place_layer(c, b);
-                        c.set_show_layer(true);
-                    }
-                    None => c.set_show_layer(false),
-                }
-            }
-            match live_img {
-                Some((img, area)) => {
-                    c.set_live(img.clone());
-                    let r = v.rect(&area.f());
-                    c.set_live_x(lg(r.x));
-                    c.set_live_y(lg(r.y));
-                    c.set_live_w(lg(r.w));
-                    c.set_live_h(lg(r.h));
-                    c.set_show_live(true);
-                }
-                None => c.set_show_live(false),
-            }
-            return;
-        }
-        if o.live_idx.take().is_some() {
-            c.set_show_live(false);
-            c.set_live(Image::default());
-        }
-        // the drawn layer: only while there are shapes
-        if e.doc.shapes.is_empty() {
-            c.set_show_layer(false);
-        } else if o.layer_ver != e.version {
-            o.layer_ver = e.version;
-            match (e.box_ir(), self.layer_img.as_ref()) {
-                (Some(b), Some((_, img))) => {
-                    c.set_layer(img.clone());
-                    place_layer(c, b);
-                    c.set_show_layer(true);
-                }
-                _ => c.set_show_layer(false),
-            }
-        }
+        self.show_layers(i, v, sc, live);
     }
 
     // ---------------------------------------------------------------------------------------------------------
@@ -2849,6 +2734,11 @@ impl App {
     }
 
     fn pin_drag(&mut self, win: u32, x: f32, y: f32) {
+        // a fast mouse sends many moves before the pin is at its new place: counted again, they threw it too far
+        #[cfg(target_os = "linux")]
+        if crate::wl::placing(win) {
+            return;
+        }
         if let Some(p) = self.pins.iter_mut().find(|p| p.win == win) {
             let (dx, dy) = ((x - p.grab.0) as i32, (y - p.grab.1) as i32);
             if dx == 0 && dy == 0 {

@@ -58,6 +58,8 @@ wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }
+# the mouse pointer's shape over Lasso's own surfaces (src/wl/cursor.rs); already in the build through slint, same version
+i-slint-core = "=1.18.1"
 xkbcommon = { version = "0.9", default-features = false }
 
 [target.'cfg(windows)'.dependencies]

@@ -722,8 +722,24 @@ fn draw_soft_shadow(s: &Shape, clip: IR, out: &mut PixmapMut) {
     }
     shadow_tiles(&tmp, bb, |x, y, tile| {
         let pp = PixmapPaint { opacity: 0.45, ..PixmapPaint::default() };
-        out.draw_pixmap(bb.x + x - clip.x + 2, bb.y + y - clip.y + 3, tile.as_ref(), &pp, Transform::identity(), None);
+        stamp(out, bb.x + x - clip.x + 2, bb.y + y - clip.y + 3, tile, &pp);
     });
+}
+
+/// Draws `pic` at `x`, `y`, also partly left of or above the picture. tiny-skia rounds a negative place one pixel too
+/// far in, so the last column / row lands on the neighbour's first one: a dark line through the shadow of a shape that
+/// reaches over the box's left or top edge (20 Dec 2026). What's outside is cut off here first.
+fn stamp(out: &mut PixmapMut, x: i32, y: i32, pic: &Pixmap, pp: &PixmapPaint) {
+    let (cx, cy) = ((-x).max(0), (-y).max(0));
+    let (w, h) = (pic.width() as i32 - cx, pic.height() as i32 - cy);
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    if cx == 0 && cy == 0 {
+        out.draw_pixmap(x, y, pic.as_ref(), pp, Transform::identity(), None);
+    } else if let Some(part) = tiny_skia::IntRect::from_xywh(cx, cy, w as u32, h as u32).and_then(|r| pic.clone_rect(r)) {
+        out.draw_pixmap(x + cx, y + cy, part.as_ref(), pp, Transform::identity(), None);
+    }
 }
 
 /// Side of the squares the shadow is blurred in, and how far the blur reaches (3 box passes of radius 3)
@@ -894,11 +910,7 @@ pub fn blur_px(out: &mut PixmapMut, r: IR, radius: i32) {
         let s = (((r.y as usize + y) * w as usize) + r.x as usize) * 4;
         buf[y * rw * 4..(y + 1) * rw * 4].copy_from_slice(&data[s..s + rw * 4]);
     }
-    let mut tmp = vec![0u8; buf.len()];
-    for _ in 0..3 {
-        box_pass(&buf, &mut tmp, rw, rh, rad as usize, true);
-        box_pass(&tmp, &mut buf, rw, rh, rad as usize, false);
-    }
+    crate::boxblur::blur3(&mut buf, rw, rh, rad as usize);
     for y in 0..rh {
         let s = (((r.y as usize + y) * w as usize) + r.x as usize) * 4;
         data[s..s + rw * 4].copy_from_slice(&buf[y * rw * 4..(y + 1) * rw * 4]);
@@ -958,35 +970,6 @@ fn blur_plane(a: &mut [u8], w: usize, h: usize, r: usize) {
     }
 }
 
-fn box_pass(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize, horiz: bool) {
-    let (n, lines) = if horiz { (w, h) } else { (h, w) };
-    let idx = |line: usize, i: usize| -> usize { if horiz { (line * w + i) * 4 } else { (i * w + line) * 4 } };
-    let win = (2 * r + 1) as u32;
-    for line in 0..lines {
-        let mut acc = [0u32; 4];
-        // window [-r, r] with clamped edges
-        for k in 0..=2 * r {
-            let i = (k as isize - r as isize).clamp(0, n as isize - 1) as usize;
-            let p = idx(line, i);
-            for c in 0..4 {
-                acc[c] += src[p + c] as u32;
-            }
-        }
-        for i in 0..n {
-            let p = idx(line, i);
-            for c in 0..4 {
-                dst[p + c] = (acc[c] / win) as u8;
-            }
-            let out_i = (i as isize - r as isize).clamp(0, n as isize - 1) as usize;
-            let in_i = (i as isize + r as isize + 1).clamp(0, n as isize - 1) as usize;
-            let (po, pi) = (idx(line, out_i), idx(line, in_i));
-            for c in 0..4 {
-                acc[c] = acc[c] + src[pi + c] as u32 - src[po + c] as u32;
-            }
-        }
-    }
-}
-
 /// The whole box as a finished picture (export / copy).
 pub fn flatten(doc: &Doc, boxr: IR) -> Pic {
     let b = boxr;
@@ -1040,6 +1023,23 @@ mod tests {
         shadow_tiles(&tmp, bb, |_, _, _| n += 1);
         let all = ((bb.w + 63) / 64) * ((bb.h + 63) / 64);
         assert!(n * 4 < all, "{n} of {all} squares");
+    }
+
+    /// a shadow that reaches over the left and top edge is the same as in a bigger picture: no darker line in it
+    #[test]
+    fn shadow_over_the_edge_has_no_seam() {
+        let s = Shape { kind: Kind::Arrow { a: (80.0, 70.0), b: (220.0, 190.0) }, color: [255, 0, 0, 255], size: 4.0, fill: false, shadow: true };
+        let draw = |area: IR| {
+            let mut pm = Pixmap::new(area.w as u32, area.h as u32).unwrap();
+            draw_soft_shadow(&s, area, &mut pm.as_mut());
+            pm
+        };
+        let whole = draw(IR { x: 0, y: 0, w: 300, h: 260 });
+        for (x, y) in [(54, 45), (90, 80), (117, 108), (130, 60), (60, 120)] {
+            let part = draw(IR { x, y, w: 160, h: 120 });
+            let same = whole.clone_rect(tiny_skia::IntRect::from_xywh(x, y, 160, 120).unwrap()).unwrap();
+            assert!(part.data() == same.data(), "cut at {x}, {y}");
+        }
     }
 
     #[test]

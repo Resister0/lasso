@@ -158,6 +158,7 @@ export component BarBtn inherits Rectangle {
         }
     }
     ta := TouchArea {
+        mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
 }
@@ -192,6 +193,7 @@ export component Sw inherits Rectangle {
         }
     }
     TouchArea {
+        mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
 }

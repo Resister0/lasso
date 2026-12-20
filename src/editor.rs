@@ -9,6 +9,9 @@ use crate::shapes::{dist, Doc, Kind, Pic, Shape, Tool, IR, R};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod hover;
+mod live;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     /// No box yet (or being dragged out)
@@ -358,23 +361,6 @@ impl Editor {
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
-    /// The one shape being drawn / moved / resized right now, when it's the top shape and draws on its own (not
-    /// blended with the picture below): the screen then repaints only that shape on each move (fast drags)
-    pub fn live_shape(&self) -> Option<usize> {
-        let idx = match &self.drag {
-            Some(Drag::Draw { idx, .. }) | Some(Drag::ResizeShape { idx, .. }) => *idx,
-            Some(Drag::MoveSel { .. }) if self.sel.len() == 1 => self.sel[0],
-            _ => return None,
-        };
-        if idx + 1 != self.doc.shapes.len() {
-            return None;
-        }
-        match self.doc.shapes[idx].kind {
-            Kind::Highlight { .. } | Kind::Blur { .. } | Kind::Spotlight { .. } => None,
-            _ => Some(idx),
-        }
-    }
-
     pub fn dragging_box(&self) -> bool {
         matches!(self.drag, Some(Drag::NewBox { .. }) | Some(Drag::Free { .. }))
     }
@@ -566,41 +552,17 @@ impl Editor {
         }
         let b = self.boxr.unwrap_or_default();
         // 1. the box's own handles (every tool)
-        if self.tool != Tool::Picker && !self.only_box() {
-            if let Some(h) = self.hit_handle(&b, p) {
-                self.checkpoint();
-                self.drag = Some(Drag::ResizeBox { handle: h, orig: b, start: p });
-                return fx;
-            }
+        if let Some(h) = self.hit_box(&b, p) {
+            self.checkpoint();
+            self.drag = Some(Drag::ResizeBox { handle: h, orig: b, start: p });
+            return fx;
         }
         // 2. handles of the one selected shape
-        // (only with the Select tool: with a drawing tool, a new shape right next to the last one - blurring row
-        // after row - must not grab the last one's handle; found in the headless test, 13 Nov 2026)
-        if self.sel.len() == 1 && self.tool == Tool::Select {
-            let idx = self.sel[0];
-            if let Some(s) = self.doc.shapes.get(idx).cloned() {
-                if let Some(fr) = s.frame() {
-                    if let Some(h) = self.hit_handle(&fr, p) {
-                        self.checkpoint();
-                        self.drag = Some(Drag::ResizeShape { idx, handle: h, orig: s, start: p });
-                        return fx;
-                    }
-                } else if let Some((a, bb)) = s.ends() {
-                    let t = self.tol();
-                    let h = if dist(a, p) <= t {
-                        Some(0)
-                    } else if dist(bb, p) <= t {
-                        Some(4)
-                    } else {
-                        None
-                    };
-                    if let Some(h) = h {
-                        self.checkpoint();
-                        self.drag = Some(Drag::ResizeShape { idx, handle: h, orig: s, start: p });
-                        return fx;
-                    }
-                }
-            }
+        if let Some((idx, handle)) = self.hit_shape_handle(p) {
+            let orig = self.doc.shapes[idx].clone();
+            self.checkpoint();
+            self.drag = Some(Drag::ResizeShape { idx, handle, orig, start: p });
+            return fx;
         }
         // a library picture: Select on the picture (not on a shape) and anything outside it draws nothing - a drag
         // moves the picture once it's zoomed in
@@ -1739,7 +1701,7 @@ mod tests {
     use super::*;
     use crate::keys::KeyEv;
 
-    fn ed() -> Editor {
+    pub(super) fn ed() -> Editor {
         let mut p = Pic::new(400, 300);
         p.px.iter_mut().enumerate().for_each(|(i, v)| *v = if i % 4 == 3 { 255 } else { (i % 200) as u8 });
         Editor::new(Arc::new(p), (400.0, 300.0), Keymap::default())

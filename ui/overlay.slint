@@ -69,6 +69,8 @@ export component Overlay inherits Window {
     in property <bool> show-layer;
     // the shape being dragged, on its own (picture px area -> screen)
     in property <image> live;
+    // the pointer over the picture (Editor::pointer_shape); over the bars each button has its own
+    in property <string> canvas-pointer: "default";
     in property <bool> show-live;
     in property <length> live-x;
     in property <length> live-y;
@@ -311,6 +313,17 @@ export component Overlay inherits Window {
 
     // --- the canvas: every pointer event that isn't on a bar -----------------------------------------------
     canvas := TouchArea {
+        mouse-cursor: root.canvas-pointer == "crosshair" ? MouseCursor.crosshair
+            : root.canvas-pointer == "move" ? MouseCursor.move
+            : root.canvas-pointer == "pointer" ? MouseCursor.pointer
+            : root.canvas-pointer == "text" ? MouseCursor.text
+            : root.canvas-pointer == "nwse" ? MouseCursor.nwse-resize
+            : root.canvas-pointer == "nesw" ? MouseCursor.nesw-resize
+            : root.canvas-pointer == "ns" ? MouseCursor.ns-resize
+            : root.canvas-pointer == "ew" ? MouseCursor.ew-resize
+            : root.canvas-pointer == "grab" ? MouseCursor.grab
+            : root.canvas-pointer == "grabbing" ? MouseCursor.grabbing
+            : MouseCursor.default;
         pointer-event(e) => {
             if e.kind == PointerEventKind.down {
                 root.canvas-down(self.mouse-x, self.mouse-y, e.button == PointerEventButton.left ? 1 : e.button == PointerEventButton.right ? 2 : 3);
@@ -625,6 +638,7 @@ export component Overlay inherits Window {
                             vertical-alignment: center;
                         }
                         mta := TouchArea {
+                            mouse-cursor: pointer;
                             clicked => { root.cmd("mode:" + i); }
                         }
                     }
@@ -721,6 +735,7 @@ export component Overlay inherits Window {
                         border-color: B.text;
                     }
                     TouchArea {
+                        mouse-cursor: pointer;
                         clicked => { root.cmd("color" + (i + 1)); }
                     }
                 }
@@ -736,7 +751,7 @@ export component Overlay inherits Window {
                         border-radius: 6px;
                         background: e.id == root.emoji ? B.accent.with-alpha(0.22) : eta.has-hover ? B.hover : transparent;
                         Image { x: 4px; y: 4px; width: 18px; height: 18px; source: e.pic; }
-                        eta := TouchArea { clicked => { root.cmd("emoji:" + e.id); } }
+                        eta := TouchArea { mouse-cursor: pointer; clicked => { root.cmd("emoji:" + e.id); } }
                     }
                 }
             }
@@ -761,6 +776,7 @@ export component Overlay inherits Window {
                         drop-shadow-color: #00000066;
                     }
                     sta := TouchArea {
+                        mouse-cursor: pointer;
                         function at(px: length) {
                             root.size-set(root.size-lo + clamp((px - 6px) / (self.width - 12px), 0, 1) * (root.size-hi - root.size-lo));
                         }
@@ -825,6 +841,7 @@ export component Overlay inherits Window {
                         stroke: i == root.tool ? B.accent : tta.has-hover ? B.text : B.muted;
                     }
                     tta := TouchArea {
+                        mouse-cursor: pointer;
                         clicked => { root.cmd(t.id); }
                     }
                     if tta.has-hover: Rectangle {

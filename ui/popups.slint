@@ -325,7 +325,7 @@ component FlyRow inherits Rectangle {
         Ico { y: (parent.height - self.height) / 2; commands: root.icon; stroke: root.accent ? B.accent : B.muted; }
         Text { text: root.text; color: root.accent ? B.accent : B.text; font-size: 13px; font-weight: root.accent ? 600 : 400; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
     }
-    rta := TouchArea { clicked => { root.clicked(); } }
+    rta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
 export component Flyout inherits Window {

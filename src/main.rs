@@ -10,6 +10,7 @@
 
 mod app;
 mod band;
+mod boxblur;
 mod clipboard;
 mod config;
 mod dialogs;
@@ -577,6 +578,9 @@ fn daemon(first: Option<String>) {
                     }
                     wl::Input::Closed { win } => {
                         with_app(|a| a.surface_closed(win));
+                    }
+                    wl::Input::Frame => {
+                        with_app(|a| a.frame());
                     }
                     wl::Input::DragDone { dropped } => {
                         with_app(|a| a.thumb_drag_done(dropped));

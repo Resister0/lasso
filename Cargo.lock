@@ -2456,6 +2456,7 @@ dependencies = [
  "arboard",
  "base64",
  "dbus",
+ "i-slint-core",
  "image",
  "libc",
  "minisign-verify",
