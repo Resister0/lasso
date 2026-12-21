@@ -1587,6 +1587,9 @@ impl App {
         if copy || what.contains("save") {
             crate::sound::play(crate::sound::Snd::Done);
         }
+        if crate::quitafter::wants_quit(self.cfg.on("quit_after"), what, !note.starts_with("Not saved")) {
+            crate::quitafter::quit_soon();
+        }
         let saved = self.sess.as_ref().map(|s| s.saved.clone()).unwrap_or_default();
         self.last_out = Some((id.clone(), saved.clone(), std::time::Instant::now()));
         if !note.is_empty() && self.cfg.on("thumb_after_full") {

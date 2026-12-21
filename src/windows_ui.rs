@@ -180,6 +180,7 @@ fn fill_settings(w: &LassoWindow, listening: &str) {
         _ => 0,
     });
     w.global::<SS>().set_always_copy(c.on("always_copy"));
+    w.global::<SS>().set_quit_after(c.on("quit_after"));
     w.global::<SS>().set_save_dir(sh(crate::util::scrub_home(&c.save_dir().to_string_lossy())));
     w.global::<SS>().set_name_pattern(sh(c.get("name_pattern")));
     w.global::<SS>().set_name_example(sh(format!("{}.png", crate::util::name_from_pattern(c.get("name_pattern"), "Lasso"))));

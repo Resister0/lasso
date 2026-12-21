@@ -192,6 +192,7 @@ export global SS {
     // General
     in-out property <int> enter-does;
     in-out property <bool> always-copy;
+    in-out property <bool> quit-after;
     in-out property <string> save-dir;
     in-out property <string> name-pattern;
     in-out property <string> name-example;
@@ -586,6 +587,11 @@ Card {
                                 label: "Always copy the picture";
                                 sub: "also when you save - paste it anywhere right after";
                                 Switch { y: (parent.height - self.height) / 2; on: SS.always-copy; toggled(v) => { SS.set("always_copy", v ? "1" : "0"); } }
+                            }
+                            Row {
+                                label: "Quit after copying or saving";
+                                sub: "Lasso closes after each picture, its hotkeys too - start it again with your own shortcut";
+                                Switch { y: (parent.height - self.height) / 2; on: SS.quit-after; toggled(v) => { SS.set("quit_after", v ? "1" : "0"); } }
                             }
                             Row {
                                 label: "Always fit Discord's 10 MB limit";

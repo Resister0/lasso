@@ -205,6 +205,11 @@ pub fn set_click_through(win: u32, on: bool) {
     });
 }
 
+/// what Lasso itself still serves on the clipboard (None = nothing, or someone else holds it now): quitafter.rs
+pub fn clipboard_items() -> Option<Vec<(String, Arc<Vec<u8>>)>> {
+    with_inner(|i| i.st.borrow().dc_src.as_ref().map(|(_, items)| items.clone())).flatten()
+}
+
 /// Put data on the clipboard (mime -> bytes). false = no data-control here (GNOME): use the fallback.
 pub fn set_clipboard(items: Vec<(String, Arc<Vec<u8>>)>) -> bool {
     with_inner(|i| {

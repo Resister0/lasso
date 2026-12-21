@@ -7,6 +7,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("enter_does", "copy"),
     // the picture always goes to the clipboard when done
     ("always_copy", "1"),
+    // quit Lasso after a copy or a save (quitafter.rs); the next start with a command starts a fresh one
+    ("quit_after", "0"),
     ("save_dir", ""),
     ("name_pattern", "Lasso {yyyy}-{MM}-{dd} {HH}.{mm}.{ss}"),
     ("format", "png"),

@@ -13,6 +13,7 @@ mod band;
 mod boxblur;
 mod clipboard;
 mod config;
+mod quitafter;
 mod dialogs;
 mod echo_link;
 mod editor;
