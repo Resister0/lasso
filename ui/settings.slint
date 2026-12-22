@@ -484,7 +484,7 @@ Card {
 Card {
                             title: "Tools on the frozen screen";
                             HorizontalLayout {
-                                Note { text: "Switch tools off to hide them (their keys still work); the arrows change the strip's order."; horizontal-stretch: 1; }
+                                Note { text: "Switch tools off to hide them (their keys still work). In an order of your own the first ten are in the bar, the rest under More."; horizontal-stretch: 1; }
                                 Btn { small: true; text: "Default order"; clicked => { SS.act("tool-order-reset"); } }
                             }
                             for t[i] in SS.tool-toggles: Row {

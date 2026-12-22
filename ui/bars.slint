@@ -162,38 +162,3 @@ export component BarBtn inherits Rectangle {
         clicked => { root.clicked(); }
     }
 }
-
-export component Sw inherits Rectangle {
-    in property <string> text;
-    in property <bool> on;
-    callback clicked;
-    width: shl.preferred-width;
-    shl := HorizontalLayout {
-        spacing: 6px;
-        Rectangle {
-            y: (parent.height - 16px) / 2;
-            width: 28px;
-            height: 16px;
-            border-radius: 8px;
-            background: root.on ? B.accent : B.line;
-            Rectangle {
-                x: root.on ? 14px : 2px;
-                y: 2px;
-                width: 12px;
-                height: 12px;
-                border-radius: 6px;
-                background: white;
-            }
-        }
-        Text {
-            text: root.text;
-            color: B.muted;
-            font-size: 12.5px;
-            vertical-alignment: center;
-        }
-    }
-    TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}

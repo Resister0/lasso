@@ -1,0 +1,607 @@
+// The one bar under the box: tools, the rare ones behind "More", colour, size, undo, and what to do with the picture. The
+// colour dot and "More" each open a panel. Names and keys are in the tips. Rust (src/app/dock.rs) fills Dk after each input
+// and gets the presses back; where the bar and its panels go is overlay.slint's job.
+
+import { B, I, Ico } from "bars.slint";
+
+// one button of the bar (Settings > "Buttons under the box"; the id is the editor action)
+export struct BarItem {
+    id: string,
+    text: string,
+    kbd: string,
+}
+
+// one stamp of the Emoji tool
+export struct EmojiItem {
+    id: string,
+    pic: image,
+}
+
+export struct ToolItem {
+    id: string,
+    icon: string,
+    key: string,
+    name: string,
+    // a line above it in "More"
+    sep: bool,
+}
+
+export global Dk {
+    // --- the bar ---
+    in property <[ToolItem]> tools;
+    in property <[ToolItem]> more;
+    in property <string> tool;
+    // the tool in use is one of the rare ones: "More" lights up and shows it
+    in property <string> more-icon;
+    in property <[BarItem]> acts;
+    // the filled button at the end ("" = none)
+    in property <BarItem> main;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    in property <string> undo-key;
+    in property <string> redo-key;
+    // 0 = closed, 1 = colour and size, 2 = More
+    in property <int> pop;
+    in-out property <length> win-w;
+    // tips go under the bar when there's no room above it
+    in-out property <bool> tips-below;
+
+    // --- what the tool in use has ---
+    in property <bool> has-color;
+    in property <bool> has-size;
+    in property <bool> has-fill;
+    in property <bool> has-shadow;
+    in property <bool> has-blur;
+    in property <bool> has-emoji;
+    in property <color> now;
+    in property <[color]> palette;
+    in property <[color]> mine;
+    // the colour in use could be kept; the list has no room left
+    in property <bool> can-add;
+    in property <bool> full;
+    in property <image> field;
+    in property <image> strip;
+    in property <float> hue;
+    in property <float> sat;
+    in property <float> val;
+    in property <string> hex;
+    // the hex field takes the keys (they come through Rust)
+    in property <bool> hex-edit;
+    in property <bool> hex-new;
+    in property <[EmojiItem]> emojis;
+    in property <string> emoji;
+    in property <image> emoji-pic;
+    in property <[float]> sizes;
+    in property <float> size-v;
+    in property <string> size-text;
+    // the four sizes are drawn as lines, letters or dots
+    in property <string> size-look;
+    // the bar's own line: how thick, 0..1
+    in property <float> weight;
+    in property <bool> fill;
+    in property <bool> shadow;
+    in property <string> shadow-name;
+    in property <bool> pixelate;
+
+    callback cmd(string);
+    callback size(float);
+    callback pick-field(float, float);
+    callback pick-hue(float);
+
+    // the icons' resting colour. Solid on purpose: when a redraw touches only a part of an icon, the software renderer
+    // draws all of it once more over itself, so a see-through one gets brighter each time.
+    out property <color> soft: B.text.mix(B.bar, 0.74).with-alpha(1);
+
+    pure public function icon(id: string) -> string {
+        return id == "pin" ? I.pin : id == "save" ? I.save : id == "save_copy" ? "M10 4v10M6 10.5l4 4l4-4M5 19.5h14M18 3.5v6M15 6.5h6" : id == "save_as" ? I.folder
+            : id == "copy" || id == "copy_stay" ? I.copy : id == "copy_save" ? I.save : id == "copy_text" || id == "translate" ? I.ocr
+            : id == "qr" ? I.library
+            : id == "link" ? I.link : id == "redact" ? I.blur : id == "background" ? I.rect
+            : id == "scroll" ? I.arrow : id == "new_box" ? I.crop : id == "last_box" ? I.restore
+            : id == "whole_screen" ? I.crop : id == "hide_bars" ? I.spotlight : id == "undo" ? I.undo
+            : id == "redo" ? I.redo : id == "library" ? I.recent : id == "open" ? I.folder
+            : id == "settings" ? I.gear : id == "keys" ? "M8 9a4 4 0 1 1 5.5 3.7c-1 .4-1.5 1-1.5 2.3M12 18.5h.1"
+            : id == "discard" ? I.trash : id == "close" ? I.close : I.check;
+    }
+}
+
+// what the Blur tool does, small: a soft spot, or squares
+component BlurPic inherits Rectangle {
+    in property <color> c;
+    width: 14px;
+    height: 14px;
+    border-radius: 7px;
+    background: @radial-gradient(circle, root.c 0%, root.c.with-alpha(0.55) 45%, root.c.with-alpha(0) 100%);
+}
+
+component PixelPic inherits Rectangle {
+    in property <color> c;
+    width: 14px;
+    height: 14px;
+    for n in 9: Rectangle { x: mod(n, 3) * 5px; y: floor(n / 3) * 5px; width: 4px; height: 4px; background: root.c.with-alpha(mod(n * 5, 9) / 12 + 0.3); }
+}
+
+component Tip inherits Rectangle {
+    in property <string> tip;
+    in property <string> kbd;
+    // the button it belongs to
+    in property <length> host-x;
+    in property <length> host-w;
+    // in the middle over the button, but never over the screen's edge
+    x: clamp((root.host-w - self.width) / 2, 8px - root.host-x, Dk.win-w - 8px - self.width - root.host-x);
+    y: Dk.tips-below ? 32px + 14px : -self.height - 14px;
+    width: tl.preferred-width + 18px;
+    height: 28px;
+    border-radius: 6px;
+    background: B.dark ? #0e0e11 : B.bar.with-alpha(1);
+    border-width: 1px;
+    border-color: B.line;
+    tl := HorizontalLayout {
+        x: 9px;
+        width: self.preferred-width;
+        spacing: 8px;
+        Text { text: root.tip; color: B.text; font-size: 12px; vertical-alignment: center; }
+        if root.kbd != "": Text { text: root.kbd; color: B.muted; font-size: 11px; vertical-alignment: center; }
+    }
+}
+
+component DockBtn inherits Rectangle {
+    in property <string> icon;
+    in property <string> tip;
+    in property <string> kbd;
+    in property <bool> on;
+    in property <bool> off;
+    in property <bool> heavy;           // dots, too faint with the thin line
+    in property <bool> bare;            // the caller draws what's inside
+    out property <color> fg: root.on ? B.accent2 : ta.has-hover && !root.off ? B.text : Dk.soft;
+    callback clicked;
+    callback turned(float);
+    width: 32px;
+    height: 32px;
+    border-radius: 6px;
+    background: root.on ? B.accent.with-alpha(0.16) : ta.has-hover && !root.off ? B.text.with-alpha(0.05) : transparent;
+    border-width: root.on || (ta.has-hover && !root.off) ? 1px : 0px;
+    border-color: root.on ? B.accent2.with-alpha(0.5) : B.text.with-alpha(0.08);
+    opacity: root.off ? 0.35 : 1;
+    if !root.bare: Ico {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 18px;
+        height: 18px;
+        commands: root.icon;
+        stroke: root.fg;
+        stroke-width: root.heavy ? 2.6px : 1.7px;
+    }
+    @children
+    ta := TouchArea {
+        mouse-cursor: root.off ? default : pointer;
+        clicked => { if (!root.off) { root.clicked(); } }
+        scroll-event(e) => { root.turned(e.delta-y / 1px); accept }
+    }
+    if ta.has-hover && !root.off && Dk.pop == 0 && root.tip != "": Tip { host-x: root.absolute-position.x; host-w: root.width; tip: root.tip; kbd: root.kbd; }
+}
+
+// Soft shadow, body and the light on the top edge. Pictures, because the software renderer draws neither shadows nor a
+// colour change inside round corners.
+component Body inherits Rectangle {
+    in property <bool> panel;
+    if !root.panel: Image {
+        x: -40px;
+        y: -40px;
+        width: root.width + 80px;
+        height: root.height + 80px;
+        source: @image-url("../assets/bar/shadow-bar.png", nine-slice(62 90));
+        opacity: B.dark ? 1 : 0.45;
+    }
+    if root.panel: Image {
+        x: -48px;
+        y: -48px;
+        width: root.width + 96px;
+        height: root.height + 96px;
+        source: @image-url("../assets/bar/shadow-panel.png", nine-slice(80));
+        opacity: B.dark ? 1 : 0.45;
+    }
+    Rectangle {
+        border-radius: 12px;
+        // a panel's shadow lies over the bar's icons: the tiny change has the whole bar drawn anew when one opens or
+        // closes, not half an icon (see Dk.soft)
+        background: root.panel ? B.bar.with-alpha(1) : B.bar.with-alpha(0.96 + 0.004 * Dk.pop);
+        border-width: 1px;
+        border-color: B.line;
+    }
+    if B.dark && !root.panel: Image { x: 1px; y: 1px; width: root.width - 2px; height: root.height - 2px; source: @image-url("../assets/bar/sheen-bar.svg", nine-slice(0 12)); }
+    if B.dark && root.panel: Image { x: 1px; y: 1px; width: root.width - 2px; height: root.height - 2px; source: @image-url("../assets/bar/sheen-panel.svg", nine-slice(57 12 12 12)); }
+}
+
+component Line inherits Rectangle {
+    width: 11px;
+    Rectangle { x: 5px; y: 6px; width: 1px; height: parent.height - 12px; background: B.line; }
+}
+
+export component Dock inherits Rectangle {
+    out property <bool> hov: under.has-hover;
+    // where the two buttons that open a panel are
+    out property <length> dot-x: cb.x;
+    out property <length> more-x: mb.x;
+    width: hl.preferred-width;
+    height: 44px;
+    Body { }
+    under := TouchArea { }
+    hl := HorizontalLayout {
+        padding: 6px;
+        spacing: 2px;
+        for t in Dk.tools: DockBtn {
+            icon: t.icon;
+            tip: t.name;
+            kbd: t.key;
+            on: t.id == Dk.tool;
+            clicked => { Dk.cmd(t.id); }
+        }
+        mb := DockBtn {
+            icon: Dk.more-icon != "" ? Dk.more-icon : "M5 12h.1M12 12h.1M19 12h.1";
+            heavy: Dk.more-icon == "";
+            tip: "More";
+            on: Dk.pop == 2 || Dk.more-icon != "";
+            clicked => { Dk.cmd("pop:2"); }
+        }
+        Line { }
+        cb := DockBtn {
+            bare: true;
+            tip: Dk.has-emoji ? "Emoji" : Dk.has-blur ? "Blur or pixels" : "Colour";
+            kbd: Dk.has-emoji || Dk.has-blur ? "" : "1–8";
+            on: Dk.pop == 1;
+            off: !Dk.has-color && !Dk.has-emoji && !Dk.has-blur;
+            clicked => { Dk.cmd("pop:1"); }
+            if Dk.has-emoji: Image { x: 6px; y: 6px; width: 20px; height: 20px; source: Dk.emoji-pic; }
+            if Dk.has-blur && !Dk.pixelate: BlurPic { x: 9px; y: 9px; c: cb.fg; }
+            if Dk.has-blur && Dk.pixelate: PixelPic { x: 9px; y: 9px; c: cb.fg; }
+            // a thin ring, so white on a light bar and black on a dark one still show
+            if !Dk.has-emoji && !Dk.has-blur: Rectangle {
+                x: 4px;
+                y: 4px;
+                width: 24px;
+                height: 24px;
+                border-radius: 12px;
+                border-width: 1.5px;
+                border-color: B.text.with-alpha(0.38);
+                Rectangle { x: 3.5px; y: 3.5px; width: 17px; height: 17px; border-radius: 8.5px; background: Dk.now; }
+            }
+        }
+        DockBtn {
+            bare: true;
+            tip: "Size  " + Dk.size-text;
+            kbd: "[ ]";
+            off: !Dk.has-size;
+            clicked => { Dk.cmd("pop:1"); }
+            turned(d) => { if (Dk.has-size) { Dk.size(Dk.size-v + (d > 0 ? 1 : -1)); } }
+            Rectangle {
+                x: 8px;
+                height: 2px + 6px * Dk.weight;
+                y: (parent.height - self.height) / 2;
+                width: 16px;
+                border-radius: self.height / 2;
+                background: parent.fg;
+            }
+        }
+        Line { }
+        DockBtn { icon: I.undo; tip: "Undo"; kbd: Dk.undo-key; off: !Dk.can-undo; clicked => { Dk.cmd("undo"); } }
+        DockBtn { icon: I.redo; tip: "Redo"; kbd: Dk.redo-key; off: !Dk.can-redo; clicked => { Dk.cmd("redo"); } }
+        if Dk.acts.length > 0 || Dk.main.id != "": Line { }
+        for b in Dk.acts: DockBtn { icon: Dk.icon(b.id); tip: b.text; kbd: b.kbd; clicked => { Dk.cmd(b.id); } }
+        if Dk.main.id != "": HorizontalLayout {
+            padding-left: 4px;
+            Rectangle {
+                width: ml.preferred-width;
+                border-radius: 6px;
+                background: mta.has-hover ? B.accent2 : B.accent;
+                ml := HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 12px;
+                    spacing: 7px;
+                    VerticalLayout { alignment: center; Ico { width: 16px; height: 16px; commands: Dk.icon(Dk.main.id); stroke: B.on-accent; } }
+                    Text { text: Dk.main.text; color: B.on-accent; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                }
+                Image { width: parent.width; height: parent.height; source: @image-url("../assets/bar/sheen-button.svg", nine-slice(0 8)); }
+                mta := TouchArea { mouse-cursor: pointer; clicked => { Dk.cmd("main"); } }
+                if mta.has-hover && Dk.main.kbd != "" && Dk.pop == 0: Tip { host-x: parent.absolute-position.x; host-w: parent.width; tip: Dk.main.text; kbd: Dk.main.kbd; }
+            }
+        }
+    }
+}
+
+component Panel inherits Rectangle {
+    out property <bool> hov: under.has-hover;
+    Body { panel: true; }
+    under := TouchArea { }
+    @children
+}
+
+component Dot inherits Rectangle {
+    in property <color> c;
+    in property <bool> pick;
+    out property <bool> hov: ta.has-hover;
+    callback clicked;
+    callback away;
+    width: 22px;
+    height: 22px;
+    border-radius: 11px;
+    border-width: root.pick ? 2px : 0px;
+    border-color: B.text;
+    Rectangle {
+        property <length> gap: root.pick ? 4px : ta.has-hover ? 0px : 1px;
+        x: self.gap;
+        y: self.gap;
+        width: root.width - 2 * self.gap;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: root.c;
+        border-width: 1px;
+        border-color: B.dark ? #ffffff26 : #00000026;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) { root.away(); } }
+    }
+}
+
+component Label inherits Text {
+    color: B.muted;
+    font-size: 12px;
+}
+
+component Tile inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    out property <color> fg: root.on ? B.accent2 : ta.has-hover ? B.text : Dk.soft;
+    callback clicked;
+    horizontal-stretch: 1;
+    preferred-width: 0px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.on ? B.accent2.with-alpha(0.5) : B.line;
+    background: root.on ? B.accent.with-alpha(0.16) : ta.has-hover ? B.text.with-alpha(0.05) : transparent;
+    property <length> left: (root.width - 14px - 7px - t.preferred-width) / 2;
+    Rectangle {
+        x: root.left;
+        y: (parent.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        @children
+    }
+    t := Text { x: root.left + 21px; height: 100%; text: root.text; color: root.on ? B.text : root.fg; font-size: 12px; vertical-alignment: center; }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component ColourPanel inherits Panel {
+    property <color> bg: B.bar.with-alpha(1);
+    width: 242px;
+    height: v.preferred-height;
+    property <length> step: 28px;
+    v := VerticalLayout {
+        padding: 12px;
+        spacing: 10px;
+        if Dk.has-emoji: Rectangle {
+            height: ceil(Dk.emojis.length / 6) * 36px;
+            for e[i] in Dk.emojis: Rectangle {
+                x: mod(i, 6) * 36.4px;
+                y: floor(i / 6) * 36px;
+                width: 34px;
+                height: 34px;
+                border-radius: 6px;
+                background: e.id == Dk.emoji ? B.accent.with-alpha(0.2) : eta.has-hover ? B.hover : transparent;
+                Image { x: 5px; y: 5px; width: 24px; height: 24px; source: e.pic; }
+                eta := TouchArea { mouse-cursor: pointer; clicked => { Dk.cmd("emoji:" + e.id); } }
+            }
+        }
+        if Dk.has-color: VerticalLayout {
+            spacing: 10px;
+            Rectangle {
+                height: 22px;
+                for c[i] in Dk.palette: Dot { x: i * root.step; c: c; pick: c == Dk.now; clicked => { Dk.cmd("color" + (i + 1)); } }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                Label { text: mine.over ? "Right-click takes it out" : "Your colours"; }
+                mine := Rectangle {
+                    // which of them the mouse is on (-1 = none)
+                    property <int> at: -1;
+                    out property <bool> over: self.at >= 0;
+                    property <int> n: Dk.mine.length + (Dk.full ? 0 : 1);
+                    height: max(1, ceil(self.n / 8)) * root.step - 6px;
+                    for c[i] in Dk.mine: Dot {
+                        x: mod(i, 8) * root.step;
+                        y: floor(i / 8) * root.step;
+                        c: c;
+                        pick: c == Dk.now;
+                        clicked => { Dk.cmd("mine:" + i); }
+                        away => { mine.at = -1; Dk.cmd("mine-out:" + i); }
+                        changed hov => { if (self.hov) { mine.at = i; } else if (mine.at == i) { mine.at = -1; } }
+                    }
+                    if !Dk.full: Rectangle {
+                        x: mod(Dk.mine.length, 8) * root.step;
+                        y: floor(Dk.mine.length / 8) * root.step;
+                        width: 22px;
+                        height: 22px;
+                        opacity: Dk.can-add ? 1 : 0.45;
+                        Path {
+                            viewbox-width: 22;
+                            viewbox-height: 22;
+                            commands: "M21.50 11.00A10.5 10.5 0 0 1 21.02 14.14M20.09 16.25A10.5 10.5 0 0 1 18.11 18.73M16.25 20.09A10.5 10.5 0 0 1 13.29 21.25M11.00 21.50A10.5 10.5 0 0 1 7.86 21.02M5.75 20.09A10.5 10.5 0 0 1 3.27 18.11M1.91 16.25A10.5 10.5 0 0 1 0.75 13.29M0.50 11.00A10.5 10.5 0 0 1 0.98 7.86M1.91 5.75A10.5 10.5 0 0 1 3.89 3.27M5.75 1.91A10.5 10.5 0 0 1 8.71 0.75M11.00 0.50A10.5 10.5 0 0 1 14.14 0.98M16.25 1.91A10.5 10.5 0 0 1 18.73 3.89M20.09 5.75A10.5 10.5 0 0 1 21.25 8.71";
+                            stroke: pta.has-hover && Dk.can-add ? B.text : B.muted;
+                            stroke-width: 1px;
+                        }
+                        Ico { x: 5px; y: 5px; width: 12px; height: 12px; commands: "M12 5v14M5 12h14"; stroke: pta.has-hover && Dk.can-add ? B.text : B.muted; }
+                        pta := TouchArea { mouse-cursor: Dk.can-add ? pointer : default; clicked => { if (Dk.can-add) { Dk.cmd("mine-add"); } } }
+                    }
+                }
+            }
+            Rectangle {
+                height: 120px;
+                Image { width: 100%; height: 100%; source: Dk.field; image-fit: fill; }
+                Rectangle {
+                    x: Dk.sat * parent.width - 7px;
+                    y: (1 - Dk.val) * parent.height - 7px;
+                    width: 14px;
+                    height: 14px;
+                    border-radius: 7px;
+                    border-width: 1px;
+                    border-color: #00000080;
+                    Rectangle { x: 1px; y: 1px; width: 12px; height: 12px; border-radius: 6px; border-width: 2px; border-color: white; background: Dk.now; }
+                }
+                fta := TouchArea {
+                    mouse-cursor: crosshair;
+                    pointer-event(e) => {
+                        if ((e.kind == PointerEventKind.down && e.button == PointerEventButton.left) || (e.kind == PointerEventKind.move && self.pressed)) {
+                            Dk.pick-field(clamp(self.mouse-x / self.width, 0, 1), clamp(1 - self.mouse-y / self.height, 0, 1));
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                height: 14px;
+                Image { y: 2px; width: 100%; height: 10px; source: Dk.strip; image-fit: fill; }
+                Rectangle {
+                    x: Dk.hue * (parent.width - 14px);
+                    width: 14px;
+                    height: 14px;
+                    border-radius: 7px;
+                    border-width: 2px;
+                    border-color: white;
+                    drop-shadow-blur: 3px;
+                    drop-shadow-color: #00000080;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    pointer-event(e) => {
+                        if ((e.kind == PointerEventKind.down && e.button == PointerEventButton.left) || (e.kind == PointerEventKind.move && self.pressed)) {
+                            Dk.pick-hue(clamp((self.mouse-x - 7px) / (self.width - 14px), 0, 1));
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                Rectangle {
+                    height: 30px;
+                    horizontal-stretch: 1;
+                    border-radius: 6px;
+                    background: B.panel2;
+                    border-width: 1px;
+                    border-color: Dk.hex-edit ? B.accent2 : B.line;
+                    ht := Text {
+                        x: 9px;
+                        height: 100%;
+                        text: "#" + Dk.hex;
+                        color: Dk.hex-new ? B.muted : B.text;
+                        font-size: 12.5px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                    }
+                    if Dk.hex-edit: Rectangle { x: ht.x + ht.preferred-width + 1px; y: 8px; width: 1px; height: 14px; background: B.accent2; }
+                    TouchArea { mouse-cursor: text; clicked => { Dk.cmd("hex"); } }
+                }
+                Rectangle {
+                    width: 30px;
+                    border-radius: 6px;
+                    background: ita.has-hover ? B.hover : transparent;
+                    Ico { x: 6.5px; y: 6.5px; width: 17px; height: 17px; commands: I.picker; stroke: ita.has-hover ? B.text : B.muted; }
+                    ita := TouchArea { mouse-cursor: pointer; clicked => { Dk.cmd("eyedrop"); } }
+                }
+            }
+        }
+        if Dk.has-size: VerticalLayout {
+            spacing: 6px;
+            HorizontalLayout { Label { text: "Size"; } Label { text: Dk.size-text; horizontal-alignment: right; } }
+            HorizontalLayout {
+                spacing: 4px;
+                for s[i] in Dk.sizes: Rectangle {
+                    property <bool> on: abs(s - Dk.size-v) < 0.05;
+                    height: 30px;
+                    horizontal-stretch: 1;
+                    border-radius: 6px;
+                    border-width: self.on ? 1px : 0px;
+                    border-color: B.accent2.with-alpha(0.5);
+                    background: self.on ? B.accent.with-alpha(0.16) : sta.has-hover ? B.hover : transparent;
+                    if Dk.size-look == "text": Text { text: "A"; font-size: 11px + i * 3px; font-weight: 600; color: B.text; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
+                    if Dk.size-look != "text": Rectangle {
+                        property <length> t: Dk.size-look == "line" ? 2px + i * 2px : 7px + i * 4px;
+                        width: Dk.size-look == "line" ? 22px : self.t;
+                        height: self.t;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: self.t / 2;
+                        background: B.text;
+                    }
+                    sta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { Dk.size(s); }
+                        scroll-event(e) => { Dk.size(Dk.size-v + (e.delta-y > 0 ? 1 : -1)); accept }
+                    }
+                }
+            }
+        }
+        // small pictures of what they do, lit when on, like the sizes above
+        if Dk.has-fill || Dk.has-shadow || Dk.has-blur: HorizontalLayout {
+            height: 30px;
+            spacing: 6px;
+            if Dk.has-fill: tf := Tile {
+                text: "Fill";
+                on: Dk.fill;
+                clicked => { Dk.cmd("fill"); }
+                Rectangle { border-radius: 3px; border-width: 1.5px; border-color: tf.fg; background: Dk.fill ? tf.fg : transparent; }
+            }
+            if Dk.has-shadow: ts := Tile {
+                text: Dk.shadow-name;
+                on: Dk.shadow;
+                clicked => { Dk.cmd("shadow"); }
+                // Text has an outline instead: a hollow letter
+                if Dk.shadow-name != "Shadow": Path {
+                    viewbox-width: 14;
+                    viewbox-height: 14;
+                    commands: "M1 13L5.5 1H8.5L13 13H10L9.2 10.6H4.8L4 13ZM5.7 8H8.3L7 4Z";
+                    stroke: ts.fg;
+                    stroke-width: 1.2px;
+                }
+                if Dk.shadow-name == "Shadow": Rectangle {
+                    Rectangle { x: 4px; y: 4px; width: 10px; height: 10px; border-radius: 3px; background: ts.fg.with-alpha(0.4); }
+                    Rectangle { x: 0; y: 0; width: 11px; height: 11px; border-radius: 3px; background: ts.fg; border-width: 1px; border-color: root.bg; }
+                }
+            }
+            // alone it takes half the row
+            if Dk.has-shadow && !Dk.has-fill && !Dk.has-blur: Rectangle { horizontal-stretch: 1; preferred-width: 0px; }
+            if Dk.has-blur: tb := Tile {
+                text: "Blur";
+                on: !Dk.pixelate;
+                clicked => { if (Dk.pixelate) { Dk.cmd("blur"); } }
+                BlurPic { c: tb.fg; }
+            }
+            if Dk.has-blur: tp := Tile {
+                text: "Pixels";
+                on: Dk.pixelate;
+                clicked => { if (!Dk.pixelate) { Dk.cmd("blur"); } }
+                PixelPic { c: tp.fg; }
+            }
+        }
+    }
+}
+
+export component MorePanel inherits Panel {
+    width: 236px;
+    height: m.preferred-height;
+    m := VerticalLayout {
+        padding: 6px;
+        for t in Dk.more: VerticalLayout {
+            if t.sep: Rectangle { height: 9px; Rectangle { x: 6px; y: 4px; width: parent.width - 12px; height: 1px; background: B.line; } }
+            Rectangle {
+                height: 30px;
+                border-radius: 6px;
+                background: t.id == Dk.tool ? B.accent.with-alpha(0.16) : ta.has-hover ? B.hover : transparent;
+                Ico { x: 8px; y: 7px; width: 16px; height: 16px; commands: t.icon != "" ? t.icon : Dk.icon(t.id); stroke: t.id == Dk.tool ? B.accent2 : ta.has-hover ? B.text : B.muted; }
+                Text { x: 34px; height: 100%; text: t.name; color: B.text; font-size: 13px; vertical-alignment: center; }
+                Text { x: parent.width - self.width - 10px; height: 100%; text: t.key; color: B.dim; font-size: 11px; vertical-alignment: center; }
+                ta := TouchArea { mouse-cursor: pointer; clicked => { Dk.cmd(t.id); } }
+            }
+        }
+    }
+}

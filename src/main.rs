@@ -27,6 +27,7 @@ mod keys;
 mod library;
 mod log;
 mod marks;
+mod mycolours;
 mod freeform;
 mod ocr;
 mod paths;
@@ -454,7 +455,7 @@ fn test_state(a: &mut App, path: &str) {
     let showing = a.showing();
     let s = match a.test_editor() {
         Some(e) => format!(
-            "showing={}\nphase={:?}\nmode={:?}\ntool={}\nbox={:?}\nshapes={}\nkinds={}\nsel={:?}\ntyping={}\nkeys_sheet={}\nundo={}\nview={:.2},{:.0},{:.0}\n",
+            "showing={}\nphase={:?}\nmode={:?}\ntool={}\nbox={:?}\nshapes={}\nkinds={}\nsel={:?}\ntyping={}\nkeys_sheet={}\nundo={}\nview={:.2},{:.0},{:.0}\ncolours={}\nnow={} {}\n",
             showing,
             e.phase,
             e.mode,
@@ -469,6 +470,9 @@ fn test_state(a: &mut App, path: &str) {
             e.view.s,
             e.view.ox,
             e.view.oy,
+            e.doc.shapes.iter().map(|s| mycolours::hex([s.color[0], s.color[1], s.color[2]])).collect::<Vec<_>>().join(","),
+            mycolours::hex([e.styles[&e.tool].color[0], e.styles[&e.tool].color[1], e.styles[&e.tool].color[2]]),
+            e.styles[&e.tool].size,
         ),
         None => format!("showing={showing}\nno editor\n"),
     };

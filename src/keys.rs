@@ -106,8 +106,8 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("done", "Done (the main action)", &["Return"]),
     ("close", "Close (Restore brings it back)", &["Escape"]),
     ("discard", "Throw it away (no Restore, not in the library)", &["Shift+Escape"]),
-    ("mode", "Area / Window / Screen / Free shape", &["Tab"]),
-    ("mode_back", "Area / Window / Screen / Free shape, backwards", &["Shift+Tab"]),
+    ("mode", "Area / Window / Screen / Freehand", &["Tab"]),
+    ("mode_back", "Area / Window / Screen / Freehand, backwards", &["Shift+Tab"]),
     ("keys", "Show all keys", &["?", "F1"]),
 ];
 

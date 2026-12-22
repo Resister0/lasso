@@ -12,7 +12,7 @@ impl Editor {
         if self.tool == Tool::Picker || self.only_box() {
             return None;
         }
-        if let Some(h) = self.hit_handle(b, p) {
+        if let Some(h) = self.hit_handle(b, p).or_else(|| self.hit_bracket(b, p)) {
             return Some(h);
         }
         // a shape drawn over the edge is moved, not the edge
@@ -33,6 +33,20 @@ impl Editor {
             _ if in_y && on(p.0, b.x, -1.0) => Some(7),
             _ => None,
         }
+    }
+
+    /// The corner whose bracket is at `p`: its two arms (16 px along the frame, 4 px thick, 3 of them outside) and about 6 px
+    /// around them. A drawing tool takes the arms only from outside, like the edges.
+    fn hit_bracket(&self, b: &R, p: (f32, f32)) -> Option<u8> {
+        let u = self.ui_scale / self.view.s;
+        let inside = if matches!(self.tool, Tool::Select | Tool::Crop) { 7.0 * u } else { u };
+        let (rx, ry) = ((16.0 * u).min(b.w / 3.0) + 5.0 * u, (16.0 * u).min(b.h / 3.0) + 5.0 * u);
+        [(b.x, b.y, 1.0, 1.0, 0), (b.r(), b.y, -1.0, 1.0, 2), (b.r(), b.b(), -1.0, -1.0, 4), (b.x, b.b(), 1.0, -1.0, 6)].into_iter().find_map(|(cx, cy, sx, sy, h)| {
+            // from the corner into the box
+            let (dx, dy) = ((p.0 - cx) * sx, (p.1 - cy) * sy);
+            let on = |along: f32, reach: f32, across: f32| along >= -9.0 * u && along <= reach && across >= -9.0 * u && across <= inside;
+            (on(dx, rx, dy) || on(dy, ry, dx)).then_some(h)
+        })
     }
 
     /// The handle of the one selected shape at `p` (0..8 around a frame; 0 = start and 4 = end of a line). Only with
@@ -136,6 +150,23 @@ mod tests {
         assert_eq!(e.pointer_shape(false), "ew");
         e.pointer_up(342.0, 200.0);
         assert_eq!(e.boxr, Some(R::new(100.0, 100.0, 240.0, 150.0)));
+    }
+
+    /// the whole bracket is the corner, and a few pixels beside it, but not further
+    #[test]
+    fn corner_brackets_are_grabbed_beside_them_too() {
+        let mut e = boxed(Tool::Select);
+        for (x, y, want) in [(118.0, 98.0, "nwse"), (98.0, 118.0, "nwse"), (92.0, 92.0, "nwse"), (106.0, 106.0, "nwse"), (283.0, 95.0, "nesw"), (306.0, 235.0, "nwse"), (92.0, 252.0, "nesw"), (125.0, 98.0, "ns"), (88.0, 88.0, "crosshair"), (115.0, 115.0, "move")] {
+            assert_eq!(at(&mut e, x, y), want, "at {x}, {y}");
+        }
+        e.pointer_down(116.0, 96.0, 1);
+        e.pointer_move(126.0, 116.0);
+        e.pointer_up(126.0, 116.0);
+        assert_eq!(e.boxr, Some(R::new(110.0, 120.0, 190.0, 130.0)));
+        // a drawing tool starts right beside the arm, inside the box
+        let mut e = boxed(Tool::Rect);
+        assert_eq!(at(&mut e, 112.0, 103.0), "crosshair");
+        assert_eq!(at(&mut e, 112.0, 95.0), "nwse");
     }
 
     /// a drawing tool still draws from right inside the edge

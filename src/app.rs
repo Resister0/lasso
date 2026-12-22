@@ -2,7 +2,7 @@
 //! popups. Runs on Slint's event loop (Lasso's layer-shell platform on KDE, winit elsewhere).
 
 use crate::config::Config;
-use crate::editor::{Editor, Fx, Mode, Phase, View, PALETTE};
+use crate::editor::{Editor, Fx, Mode, Phase, View};
 use crate::keys::{self, KeyEv, Keymap};
 use crate::library;
 use crate::shapes::{Kind, Pic, Tool, R};
@@ -13,6 +13,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Instant;
 
+mod dock;
 mod live;
 use live::LivePic;
 
@@ -270,11 +271,8 @@ pub struct App {
     toast_timer: slint::Timer,
     delay_timer: slint::Timer,
     me: Weak<RefCell<App>>,
-    tools_model: ModelRc<crate::ToolItem>,
-    /// the bar under the box (built on start / settings change only - a model set every frame repaints everything)
-    bar_model: ModelRc<crate::BarItem>,
-    /// the same for a library picture: "Save as a copy" before Done (22 Nov 2026)
-    bar_model_lib: ModelRc<crate::BarItem>,
+    /// the bar under the box
+    dock: dock::Dock,
     /// the next library picture / file opens on this monitor (its name), not where the mouse last was over Lasso
     want_out: Option<String>,
     pub on_tray_changed: Option<Box<dyn Fn(Option<i64>)>>,
@@ -394,9 +392,7 @@ impl App {
             toast_timer: slint::Timer::default(),
             delay_timer: slint::Timer::default(),
             me: Weak::new(),
-            tools_model: ModelRc::new(VecModel::<crate::ToolItem>::default()),
-            bar_model: ModelRc::new(VecModel::<crate::BarItem>::default()),
-            bar_model_lib: ModelRc::new(VecModel::<crate::BarItem>::default()),
+            dock: Default::default(),
             want_out: None,
             on_tray_changed: None,
             keymap,
@@ -404,51 +400,22 @@ impl App {
             last_box: None,
         }));
         app.borrow_mut().me = Rc::downgrade(&app);
-        app.borrow_mut().rebuild_tools();
+        {
+            let a = &mut *app.borrow_mut();
+            a.dock.rebuild(&a.cfg, &a.keymap);
+        }
         app
-    }
-
-    fn rebuild_tools(&mut self) {
-        let hidden: Vec<String> = self.cfg.get("hidden_tools").split(',').map(|s| s.trim().to_string()).collect();
-        let mut v = vec![];
-        for t in self.cfg.tool_order().iter() {
-            let i = t.index();
-            if hidden.contains(&t.id().to_string()) && *t != Tool::Select {
-                continue;
-            }
-            v.push(crate::ToolItem {
-                id: sh(t.id()),
-                icon: sh(TOOL_ICONS[i]),
-                key: sh(self.keymap.first(t.id())),
-                name: sh(format!("{}  ·  {}", t.name(), self.keymap.all(t.id()))),
-                sep: matches!(t, Tool::Pen | Tool::Blur),
-            });
-        }
-        v.push(crate::ToolItem { id: sh("copy_text"), icon: sh(OCR_ICON), key: sh(self.keymap.first("copy_text").replace("Ctrl ", "")), name: sh("Copy text (OCR)"), sep: false });
-        v.push(crate::ToolItem { id: sh("qr"), icon: sh(QR_ICON), key: sh(self.keymap.first("qr")), name: sh(format!("Read QR code  ·  {}", self.keymap.all("qr"))), sep: false });
-        self.tools_model = ModelRc::new(VecModel::from(v));
-        let item = |id: &str| crate::BarItem { id: sh(id), text: sh(keys::bar_text(id)), kbd: sh(self.keymap.first(id)) };
-        let ids = keys::bar_list(self.cfg.get("bar"));
-        self.bar_model = ModelRc::new(VecModel::from(ids.iter().map(|id| item(id)).collect::<Vec<_>>()));
-        // a library picture also gets "Save as a copy" (before Done) unless the bar has it already
-        let mut lib = ids.clone();
-        if !lib.contains(&"save_copy") {
-            let at = lib.iter().position(|id| *id == "done").unwrap_or(lib.len());
-            lib.insert(at, "save_copy");
-        }
-        self.bar_model_lib = ModelRc::new(VecModel::from(lib.iter().map(|id| item(id)).collect::<Vec<_>>()));
     }
 
     pub fn reload_config(&mut self) {
         self.cfg = Config::load();
         crate::share::backup::kick();
         self.keymap = self.cfg.keymap();
-        self.rebuild_tools();
+        self.dock.rebuild(&self.cfg, &self.keymap);
         let dark = self.cfg.dark();
         for o in &self.outs {
             crate::set_bars_look(&o.comp.global::<crate::B>(), dark);
-            o.comp.set_tools(self.tools_model.clone());
-            o.comp.set_bar_items(self.bar_model.clone());
+            self.dock.dress(&o.comp);
         }
         crate::log::line("app", "settings reloaded");
     }
@@ -509,11 +476,7 @@ impl App {
         let (comp, win) = (Overlay::new().map_err(|e| e.to_string())?, 0u32);
         let _ = info;
         crate::set_bars_look(&comp.global::<crate::B>(), self.cfg.dark());
-        comp.set_tools(self.tools_model.clone());
-        let pal: Vec<slint::Color> = PALETTE.iter().map(|c| slint::Color::from_argb_u8(255, c[0], c[1], c[2])).collect();
-        comp.set_palette(ModelRc::new(VecModel::from(pal)));
-        comp.set_link_on(true);
-        comp.set_bar_items(self.bar_model.clone());
+        self.dock.dress(&comp);
         let key = info.key;
         let me = self.me.clone();
         let with = move |f: &dyn Fn(&mut App, usize)| {
@@ -535,12 +498,16 @@ impl App {
         let w = with.clone();
         comp.on_canvas_wheel(move |x, y, d| w(&|a, i| a.wheel(i, x, y, d)));
         let w = with.clone();
-        comp.on_cmd(move |c| {
-            let c = c.to_string();
-            w(&|a, i| a.command(i, &c))
-        });
+        comp.on_cmd(move |c| w(&|a, i| a.command(i, &c)));
+        let dk = comp.global::<crate::Dk>();
         let w = with.clone();
-        comp.on_size_set(move |v| w(&|a, i| a.size_set(i, v)));
+        dk.on_cmd(move |c| w(&|a, i| a.command(i, &c)));
+        let w = with.clone();
+        dk.on_size(move |v| w(&|a, i| a.size_set(i, v)));
+        let w = with.clone();
+        dk.on_pick_field(move |s, v| w(&|a, i| a.dock_pick(i, None, Some((s, v)))));
+        let w = with.clone();
+        dk.on_pick_hue(move |h| w(&|a, i| a.dock_pick(i, Some(h), None)));
         let me2 = self.me.clone();
         let phys: Rc<RefCell<Option<char>>> = Rc::new(RefCell::new(None));
         let ph2 = phys.clone();
@@ -1088,9 +1055,9 @@ impl App {
 
     /// A new editor on the frozen screen(s): `parts` = where each monitor showing it sits in its picture
     fn set_editor(&mut self, ed: Editor, parts: Vec<Part>) {
-        let bar = if ed.lib_view { self.bar_model_lib.clone() } else { self.bar_model.clone() };
+        self.dock.close();
         for o in &self.outs {
-            o.comp.set_bar_items(bar.clone());
+            self.dock.buttons(&o.comp, ed.lib_view);
         }
         self.ed = Some(ed);
         self.parts = parts;
@@ -1195,6 +1162,9 @@ impl App {
             self.last_move = g;
         }
         let cf = crate::colour::Fmt::from_cfg(self.cfg.get("colour_format"));
+        if kind == 0 {
+            self.dock.close();
+        }
         let Some(ed) = self.ed.as_mut() else { return };
         ed.ui_scale = sc;
         ed.colour_fmt = cf;
@@ -1234,6 +1204,10 @@ impl App {
     }
 
     fn command(&mut self, i: usize, c: &str) {
+        let c = self.main_or(c);
+        if self.dock_command(i, c) {
+            return;
+        }
         let fx = {
             let Some(ed) = self.ed.as_mut() else { return };
             if let Some(m) = c.strip_prefix("mode:") {
@@ -1259,6 +1233,9 @@ impl App {
         // Esc acts on its RELEASE: closing on the press gave the key-up (or a synthetic press) to the app behind -
         // a full-screen browser left full screen, games react to Esc going up (21 Nov 2026)
         let Some(ev) = esc_gate(&mut self.esc_down, ev, pressed) else { return };
+        if (pressed || ev.is("Escape")) && self.dock_key(i, &ev) {
+            return;
+        }
         let cf = crate::colour::Fmt::from_cfg(self.cfg.get("colour_format"));
         let Some(ed) = self.ed.as_mut() else { return };
         ed.colour_fmt = cf;
@@ -1790,15 +1767,14 @@ impl App {
                 match e.boxr.filter(|_| drawing.is_none() || e.phase == Phase::Pick) {
                     Some(b) if pts.len() > 2 && !e.lib_view => {
                         let r = v.rect(&b);
-                        let (x0, y0, x1, y1) = (lg(r.x), lg(r.y), lg(r.x + r.w), lg(r.y + r.h));
-                        c.set_free_dim(sh(crate::freeform::dim_cmds(x0, y0, x1, y1, &pts)));
+                        c.set_free_dim(crate::freeform::dim_pic(&crate::freeform::to_box(&o, &b), r.w, r.h));
                     }
-                    _ => c.set_free_dim(sh("")),
+                    _ => c.set_free_dim(Image::default()),
                 }
             }
             None => {
                 c.set_free_line(sh(""));
-                c.set_free_dim(sh(""));
+                c.set_free_dim(Image::default());
             }
         }
         match box_here {
@@ -1845,53 +1821,12 @@ impl App {
             c.set_mag(magnifier(&e.doc.base, e.mouse));
             c.set_mag_label(sh(format!("{}, {}", e.mouse.0.round() as i32, e.mouse.1.round() as i32)));
         }
-        // tool + options
-        let t = e.tool;
-        c.set_tool(self.tools_model.iter().position(|ti| ti.id.as_str() == t.id()).map(|p| p as i32).unwrap_or(-1));
-        let sel_tool = if e.sel.len() == 1 { shape_tool(&e.doc.shapes[e.sel[0]].kind).unwrap_or(t) } else { t };
-        c.set_tool_name(sh(if sel_tool != t { format!("{} (selected)", sel_tool.name()) } else { t.name().to_string() }));
-        c.set_tool_key(sh(self.keymap.first(t.id())));
-        let st = e.styles[&sel_tool];
-        let (size, color_idx, fill, shadow) = if e.sel.len() == 1 {
-            let s = &e.doc.shapes[e.sel[0]];
-            // the lit colour dot: the shape's only when a new colour would change it, else what the next shape gets
-            let idx = if e.colour_goes_to_sel() { PALETTE.iter().position(|p| *p == s.color).map(|p| p as i32).unwrap_or(-1) } else { st.color_idx };
-            (s.size, idx, s.fill, s.shadow)
-        } else {
-            (st.size, st.color_idx, st.fill, st.shadow)
-        };
-        c.set_color_idx(color_idx);
-        c.set_has_color(sel_tool.has_color());
-        c.set_has_size(sel_tool.has_size());
-        c.set_has_fill(sel_tool.has_fill());
-        c.set_has_shadow(sel_tool.has_shadow());
-        c.set_has_emoji(sel_tool == Tool::Emoji);
-        if sel_tool == Tool::Emoji {
-            c.set_emojis(emoji_model());
-            let now = if e.sel.len() == 1 { if let Kind::Emoji { id, .. } = &e.doc.shapes[e.sel[0]].kind { id.clone() } else { e.emoji.clone() } } else { e.emoji.clone() };
-            c.set_emoji(sh(now));
-        }
-        let (lo, hi, _) = sel_tool.size_range();
-        c.set_size_lo(lo);
-        c.set_size_hi(hi);
-        c.set_size_v(size);
-        c.set_size_text(sh(match sel_tool {
-            Tool::Text => format!("{} px text", size as i32),
-            Tool::Blur => format!("strength {}", size as i32),
-            Tool::Magnify => format!("{size:.1}× zoom"),
-            _ => format!("{} px", size as i32),
-        }));
-        c.set_fill(fill);
-        c.set_shadow(shadow);
-        c.set_blur_look(sh(if sel_tool == Tool::Blur { if e.pixelate { "pixelate · B switches" } else { "blur · B switches" } } else { "" }));
-        c.set_can_undo(e.can_undo());
-        c.set_can_redo(e.can_redo());
+        self.dock.show(c, e, is_ui && !picking, sc);
         c.set_timer_label(sh(match self.cfg.num("delay") {
             0 => "Timer".to_string(),
             n => format!("{n} s"),
         }));
         c.set_pointer_on(self.cfg.on("pointer"));
-        c.set_link_on(true);
         let sheet = e.keys_sheet && is_ui;
         c.set_keys_sheet(sheet);
         c.set_bars_hidden(e.bars_hidden);
@@ -3247,7 +3182,7 @@ impl Axis {
 }
 
 /// The monitors' pictures joined at their `span_layout` places + the frozen screen's three copies of it (plain, a
-/// lighter one while picking: x 166/255, a darker one outside the box: x 87/255), in row bands on every core. One
+/// lighter one while picking: x 166/255, a darker one outside the box: x 133/255), in row bands on every core. One
 /// monitor: its own picture is the editor's (not copied).
 fn stitch_parts(parts: &[Part], w: u32, h: u32, shots: Vec<(u32, Pic)>) -> (Pic, [SharedPixelBuffer<Rgba8Pixel>; 3]) {
     let mut shots = shots;
@@ -3291,9 +3226,9 @@ fn stitch_parts(parts: &[Part], w: u32, h: u32, shots: Vec<(u32, Pic)>) -> (Pic,
                                 a[1] = ((p[1] as u16 * 166) / 255) as u8;
                                 a[2] = ((p[2] as u16 * 166) / 255) as u8;
                                 a[3] = p[3];
-                                b[0] = ((p[0] as u16 * 87) / 255) as u8;
-                                b[1] = ((p[1] as u16 * 87) / 255) as u8;
-                                b[2] = ((p[2] as u16 * 87) / 255) as u8;
+                                b[0] = ((p[0] as u16 * 133) / 255) as u8;
+                                b[1] = ((p[1] as u16 * 133) / 255) as u8;
+                                b[2] = ((p[2] as u16 * 133) / 255) as u8;
                                 b[3] = p[3];
                             }
                         }
@@ -3306,13 +3241,13 @@ fn stitch_parts(parts: &[Part], w: u32, h: u32, shots: Vec<(u32, Pic)>) -> (Pic,
     (pic, bufs)
 }
 
-/// The frozen picture darkened like the dim outside the box (#000000a8 over it: x 87/255)
+/// The frozen picture darkened like the dim outside the box (#0000007a over it: x 133/255)
 fn darkened(pic: &Pic) -> Pic {
     let mut px = pic.px.clone();
     for p in px.chunks_exact_mut(4) {
-        p[0] = ((p[0] as u16 * 87) / 255) as u8;
-        p[1] = ((p[1] as u16 * 87) / 255) as u8;
-        p[2] = ((p[2] as u16 * 87) / 255) as u8;
+        p[0] = ((p[0] as u16 * 133) / 255) as u8;
+        p[1] = ((p[1] as u16 * 133) / 255) as u8;
+        p[2] = ((p[2] as u16 * 133) / 255) as u8;
     }
     Pic { w: pic.w, h: pic.h, px }
 }
@@ -3472,7 +3407,7 @@ mod tests {
         let px = |b: &SharedPixelBuffer<Rgba8Pixel>, x: u32, y: u32| b.as_slice()[(y * w + x) as usize];
         assert_eq!(px(&plain, 1920, 7).r, 200);
         assert_eq!(px(&light, 1920, 7).r, (200u16 * 166 / 255) as u8);
-        assert_eq!(px(&dark, 10, 1000).r, (100u16 * 87 / 255) as u8);
+        assert_eq!(px(&dark, 10, 1000).r, (100u16 * 133 / 255) as u8);
         assert_eq!(px(&dark, 10, 1300).a, 0);
         // a drag from A that went on to B: Wayland keeps sending it to A's surface (logical px of A, beyond its edge)
         let mons = vec![(a.clone(), parts[0], 1.0), (b.clone(), parts[1], 1.25)];

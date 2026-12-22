@@ -57,8 +57,10 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("library_keep", "used"),
     ("last_tool", "arrow"),
     ("hidden_tools", ""),
-    // the tool strip's order (tool ids, comma separated; empty = the default order)
+    // the bar's tool order (tool ids, comma separated; empty = the default order)
     ("tool_order", ""),
+    // the colour panel's own colours: "ff2d95,7c5cff"
+    ("my_colours", ""),
     // library edits: replace the saved file (keep the original in the library) or save a new copy
     ("edits_as_copy", "0"),
     ("thumb_after_full", "1"),
@@ -163,7 +165,7 @@ impl Config {
         crate::theme::palette(&self.theme_id(), self.get("ui_accent"), self.get("ui_bg"), || !crate::platform_theme_dark())
     }
 
-    /// The tool strip's order: the user's list first, any tool missing from it after (in the default order)
+    /// The bar's tool order: the user's list first, any tool missing from it after (in the default order)
     pub fn tool_order(&self) -> Vec<crate::shapes::Tool> {
         let mut v: Vec<crate::shapes::Tool> = vec![];
         for id in self.get("tool_order").split(',') {

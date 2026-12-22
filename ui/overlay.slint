@@ -1,31 +1,10 @@
 // The frozen screen with every tool around the box (13 Nov 2026: picking the area and editing in one place).
-// Tools right of the box, the tool's options
-// above, actions below, size chip bottom-left, slim mode bar on top. Bars flip to the other side near a screen
-// edge and fold to icons when the box is small. Everything here is in logical px; Rust (src/app.rs) sets the
+// Before there's a box: the slim mode bar on top. With one: a single bar under it (dock.slint), above it when there's no
+// room below, inside only when the box fills the screen; the size as text on its corner. Everything here is in logical px; Rust (src/app.rs) sets the
 // properties after each input and gets the canvas pointer events + button commands back.
 
-import { B, I, Kbd, BarBtn, Ico, Logo, Sw } from "bars.slint";
-
-// one button of the bar under the box (Settings > "Buttons under the box"; the id is the editor action)
-export struct BarItem {
-    id: string,
-    text: string,
-    kbd: string,
-}
-
-// one stamp in the Emoji tool's row
-export struct EmojiItem {
-    id: string,
-    pic: image,
-}
-
-export struct ToolItem {
-    id: string,
-    icon: string,
-    key: string,
-    name: string,
-    sep: bool,
-}
+import { B, I, Kbd, BarBtn, Logo } from "bars.slint";
+import { Dk, Dock, ColourPanel, MorePanel } from "dock.slint";
 
 export struct KeyRow {
     key: string,
@@ -38,6 +17,16 @@ export struct KeyRow {
 export struct Pt {
     x: length,
     y: length,
+}
+
+// one corner of the box: two white arms, dark round them so they show on a light picture
+component Bracket inherits Rectangle {
+    in property <bool> right;
+    in property <bool> bottom;
+    for g in [1px, 0px]: Rectangle {
+        Rectangle { x: -g; y: (root.bottom ? root.height - 4px : 0px) - g; width: root.width + 2 * g; height: 4px + 2 * g; border-radius: 1px; background: g > 0px ? #00000099 : white; }
+        Rectangle { x: (root.right ? root.width - 4px : 0px) - g; y: -g; width: 4px + 2 * g; height: root.height + 2 * g; border-radius: 1px; background: g > 0px ? #00000099 : white; }
+    }
 }
 
 export component Overlay inherits Window {
@@ -102,7 +91,7 @@ export component Overlay inherits Window {
     in property <length> ubh: root.bh;
     // Free shape: the outline (an SVG path in px on this monitor), the dim between it and the box, still drawing?
     in property <string> free-line;
-    in property <string> free-dim;
+    in property <image> free-dim;
     in property <bool> free-drawing;
     // Pick phase (no tools yet) / the box is being dragged out
     in property <bool> picking: true;
@@ -123,47 +112,9 @@ export component Overlay inherits Window {
     in property <string> mag-label;
     in property <string> size-label;
 
-    in property <[ToolItem]> tools;
-    in property <int> tool;
-    in property <string> tool-name;
-    in property <string> tool-key;
-    in property <[color]> palette;
-    in property <int> color-idx: 0;
-    in property <bool> has-color: true;
-    in property <bool> has-size: true;
-    // the Emoji tool: its stamps and the one it puts down next
-    in property <bool> has-emoji;
-    in property <[EmojiItem]> emojis;
-    in property <string> emoji;
-    in property <bool> has-fill;
-    in property <bool> has-shadow;
-    in property <float> size-v: 4;
-    in property <float> size-lo: 1;
-    in property <float> size-hi: 40;
-    in property <string> size-text: "4 px";
-    in property <bool> fill;
-    in property <bool> shadow;
-    in property <bool> can-undo;
-    in property <bool> can-redo;
-    in property <string> blur-look;
-
     in property <int> mode;
     in property <string> timer-label: "Timer";
     in property <bool> pointer-on;
-    in property <bool> link-on: true;
-    // the actions bar's buttons in order (Settings > Capture > "Buttons under the box", any editor action)
-    in property <[BarItem]> bar-items;
-    property <bool> bar-any: root.bar-items.length > 0;
-    pure function bar-icon(id: string) -> string {
-        return id == "pin" ? I.pin : id == "save" || id == "save_copy" ? I.save : id == "save_as" ? I.folder
-            : id == "copy" || id == "copy_stay" ? I.copy : id == "copy_save" ? I.save : id == "copy_text" || id == "translate" ? I.ocr
-            : id == "qr" ? I.library
-            : id == "link" ? I.link : id == "redact" ? I.blur : id == "background" ? I.rect
-            : id == "scroll" ? I.arrow : id == "new_box" ? I.crop : id == "last_box" ? I.restore
-            : id == "whole_screen" ? I.crop : id == "hide_bars" ? I.spotlight : id == "undo" ? I.undo
-            : id == "redo" ? I.redo : id == "library" ? I.recent : id == "open" ? I.folder
-            : id == "discard" ? I.trash : id == "close" ? I.close : I.check;
-    }
 
     in property <bool> win-hover;
     in property <length> wx;
@@ -192,7 +143,8 @@ export component Overlay inherits Window {
     in property <string> busy-text;
 
     // bars over the picture: Rust doesn't treat clicks there as canvas clicks (cursor = arrow)
-    out property <bool> over-ui: modes.hov || (root.has-box && !root.picking && (opts-ta.has-hover || tools-ta.has-hover || acts-ta.has-hover));
+    out property <bool> over-ui: modes.hov || (root.show-bars && (dock.hov || (root.panel-hov && Dk.pop != 0)));
+    property <bool> panel-hov;
 
     callback canvas-down(length, length, int);
     callback canvas-move(length, length);
@@ -200,7 +152,6 @@ export component Overlay inherits Window {
     callback canvas-double(length, length);
     callback canvas-wheel(length, length, float);
     callback cmd(string);
-    callback size-set(float);
     // winit path only (Windows / GNOME); on KDE the keys come straight from Wayland
     callback key(string, bool, bool, bool, bool) -> bool;
     callback key-up(string, bool, bool, bool);
@@ -283,32 +234,27 @@ export component Overlay inherits Window {
     }
     if !root.has-box && root.win-hover: Rectangle {
         // window mode: dim around the window under the mouse
-        Rectangle { x: 0; y: 0; width: root.width; height: root.wy; background: #000000a8; }
-        Rectangle { x: 0; y: root.wy + root.wh; width: root.width; height: root.height - root.wy - root.wh; background: #000000a8; }
-        Rectangle { x: 0; y: root.wy; width: root.wx; height: root.wh; background: #000000a8; }
-        Rectangle { x: root.wx + root.ww; y: root.wy; width: root.width - root.wx - root.ww; height: root.wh; background: #000000a8; }
+        Rectangle { x: 0; y: 0; width: root.width; height: root.wy; background: #0000007a; }
+        Rectangle { x: 0; y: root.wy + root.wh; width: root.width; height: root.height - root.wy - root.wh; background: #0000007a; }
+        Rectangle { x: 0; y: root.wy; width: root.wx; height: root.wh; background: #0000007a; }
+        Rectangle { x: root.wx + root.ww; y: root.wy; width: root.width - root.wx - root.ww; height: root.wh; background: #0000007a; }
         Rectangle { x: root.wx; y: root.wy; width: root.ww; height: root.wh; border-width: 3px; border-color: B.accent; }
     }
     if root.has-box && !root.dim-ready && !root.only-box: Rectangle {
-        Rectangle { x: 0; y: 0; width: root.width; height: max(0px, root.by); background: #000000a8; }
-        Rectangle { x: 0; y: root.by + root.bh; width: root.width; height: max(0px, root.height - root.by - root.bh); background: #000000a8; }
-        Rectangle { x: 0; y: root.by; width: max(0px, root.bx); height: root.bh; background: #000000a8; }
-        Rectangle { x: root.bx + root.bw; y: root.by; width: max(0px, root.width - root.bx - root.bw); height: root.bh; background: #000000a8; }
+        Rectangle { x: 0; y: 0; width: root.width; height: max(0px, root.by); background: #0000007a; }
+        Rectangle { x: 0; y: root.by + root.bh; width: root.width; height: max(0px, root.height - root.by - root.bh); background: #0000007a; }
+        Rectangle { x: 0; y: root.by; width: max(0px, root.bx); height: root.bh; background: #0000007a; }
+        Rectangle { x: root.bx + root.bw; y: root.by; width: max(0px, root.width - root.bx - root.bw); height: root.bh; background: #0000007a; }
     }
 
     // a free shape: the part of the box outside the outline is dimmed like the rest of the screen
-    if root.free-dim != "": Path {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: root.width / 1px;
-        viewbox-height: root.height / 1px;
-        commands: root.free-dim;
-        fill: #000000a8;
-        fill-rule: evenodd;
+    if root.free-dim.width > 0: Image {
+        x: root.bx;
+        y: root.by;
+        width: root.bw;
+        height: root.bh;
+        source: root.free-dim;
+        image-fit: fill;
     }
 
     // --- the canvas: every pointer event that isn't on a bar -----------------------------------------------
@@ -353,8 +299,9 @@ export component Overlay inherits Window {
         viewbox-width: root.width / 1px;
         viewbox-height: root.height / 1px;
         commands: root.free-line;
-        stroke: #000000aa;
-        stroke-width: 4px;
+        // solid: a see-through line gets darker each time a redraw touches it
+        stroke: #1c1c1e;
+        stroke-width: 3.4px;
     }
     if root.free-line != "": Path {
         x: 0;
@@ -370,30 +317,38 @@ export component Overlay inherits Window {
         stroke-width: 2px;
     }
     if root.has-box && !root.only-box && !root.free-drawing: Rectangle {
-        x: root.bx - 1px;
-        y: root.by - 1px;
-        width: root.bw + 2px;
-        height: root.bh + 2px;
-        border-width: 2px;
-        border-color: B.accent;
+        // a thin line just outside the picture, dark round it so it shows on light pictures too
+        x: root.bx - 2px;
+        y: root.by - 2px;
+        width: root.bw + 4px;
+        height: root.bh + 4px;
+        border-width: 1px;
+        border-color: #00000080;
         Rectangle {
-            x: -1px;
-            y: -1px;
-            width: parent.width + 2px;
-            height: parent.height + 2px;
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
             border-width: 1px;
-            border-color: #00000099;
+            border-color: B.accent2;
         }
-        for h in [{ x: 0, y: 0 }, { x: 0.5, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 0.5 }, { x: 1, y: 1 }, { x: 0.5, y: 1 }, { x: 0, y: 1 }, { x: 0, y: 0.5 }]: Rectangle {
-            x: parent.width * h.x - 5px;
-            y: parent.height * h.y - 5px;
-            width: 10px;
-            height: 10px;
-            border-radius: 3px;
-            background: white;
-            border-width: 2px;
-            border-color: B.accent;
-            visible: (!root.dragging && root.bw > 30px && root.bh > 30px) || (h.x != 0.5 && h.y != 0.5);
+        // a bracket round each corner, 3 px outside and 1 px inside; shorter on a small box
+        for x in [0, 1]: Rectangle {
+            for y in [0, 1]: Bracket {
+                right: x == 1;
+                bottom: y == 1;
+                x: x == 0 ? -1px : root.bw + 5px - self.width;
+                y: y == 0 ? -1px : root.bh + 5px - self.height;
+                width: min(16px, root.bw / 3) + 3px;
+                height: min(16px, root.bh / 3) + 3px;
+            }
+        }
+        // and a short bar in the middle of each side
+        if !root.dragging && root.bw > 90px: Rectangle {
+            for t in [0, 1]: Rectangle { x: (parent.width - 20px) / 2; y: t == 0 ? -2px : root.bh + 0px; width: 20px; height: 6px; border-radius: 3px; background: white; border-width: 1px; border-color: #00000099; }
+        }
+        if !root.dragging && root.bh > 90px: Rectangle {
+            for l in [0, 1]: Rectangle { x: l == 0 ? -2px : root.bw + 0px; y: (parent.height - 20px) / 2; width: 6px; height: 20px; border-radius: 3px; background: white; border-width: 1px; border-color: #00000099; }
         }
     }
     if root.sel-show: Rectangle {
@@ -490,23 +445,17 @@ export component Overlay inherits Window {
             }
         }
     }
-    if root.picking && root.has-box && root.bars-here: Rectangle {
-        x: min(max(4px, root.ubx + root.ubw - self.width), root.width - self.width - 4px);
-        // below the box, else above it (not inside, over the picture being picked)
-        y: root.uby + root.ubh + 10px + self.height < root.height ? root.uby + root.ubh + 10px
-            : root.uby - 10px - self.height >= 4px ? root.uby - 10px - self.height : root.uby + root.ubh - self.height - 8px;
-        width: chip-t.preferred-width + 18px;
-        height: 24px;
-        border-radius: 6px;
-        background: B.accent;
-        chip-t := Text {
-            text: root.size-label;
-            color: B.on-accent;   // dark on a bright theme (Mono, own light themes)
-            font-size: 12px;
-            font-weight: 600;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
+    // the size: plain text on the box's top left corner; no room above it = under the box, else inside
+    if root.has-box && root.bars-here && !root.bars-hidden && !root.only-box: Rectangle {
+        property <bool> up: root.uby - 6px - self.height >= 4px;
+        property <bool> down: root.uby + root.ubh + 6px + self.height <= root.height - 4px && (root.picking || !root.dock-below);
+        x: clamp(root.ubx, 6px, root.width - self.width - 6px) + (self.up || self.down ? 0px : 10px);
+        y: self.up ? root.uby - 6px - self.height : self.down ? root.uby + root.ubh + 6px : root.uby + 10px;
+        width: st.preferred-width;
+        height: 16px;
+        opacity: root.drawing ? 0.3 : 1;
+        for o in [{ x: -1px, y: 0px }, { x: 1px, y: 0px }, { x: 0px, y: -1px }, { x: 0px, y: 1px }]: Text { x: o.x; y: o.y; width: 100%; height: 100%; text: root.size-label; color: #000000a0; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+        st := Text { width: 100%; height: 100%; text: root.size-label; color: white; font-size: 12px; font-weight: 600; vertical-alignment: center; }
     }
     if root.picking: Rectangle {
         // hint bar, bottom centre - out of the box's way while it's dragged out, like the top bar (21 Nov
@@ -530,6 +479,7 @@ export component Overlay inherits Window {
         drop-shadow-color: #00000099;
         hint := HorizontalLayout {
             x: 14px;
+            width: parent.width - 28px;
             spacing: 16px;
             alignment: center;
             Text { text: root.mode == 2 ? "Click to take the screen" : root.mode == 1 ? "Click a window" : root.mode == 3 ? "Draw round what you want" : "Drag to pick"; color: B.muted; font-size: 13px; vertical-alignment: center; }
@@ -563,6 +513,7 @@ export component Overlay inherits Window {
                 BarBtn { y: (parent.height - self.height) / 2; icon: "M15 18l-6-6l6-6"; text: "Back"; kbd: "Esc"; clicked => { root.cmd("close"); } }
                 Rectangle { width: 1px; background: B.line; }
                 Text { text: root.view-title; color: B.text; font-size: 13px; font-weight: 600; vertical-alignment: center; overflow: elide; max-width: 520px; }
+                Text { text: root.size-label; color: B.muted; font-size: 12.5px; vertical-alignment: center; }
             }
         }
         Rectangle {
@@ -595,9 +546,9 @@ export component Overlay inherits Window {
         property <length> top-y: 22px;
         property <length> bottom-y: root.height - self.height - 22px;
         property <bool> over-x: root.has-box && root.bx < self.x + self.width && root.bx + root.bw > self.x;
-        property <bool> hits-top: self.over-x && root.by < self.top-y + self.height + 8px;
+        property <bool> hits-top: self.over-x && root.by < self.top-y + self.height + 30px;
         property <bool> hits-bottom: self.over-x && root.by + root.bh > self.bottom-y - 8px;
-        visible: !root.bars-hidden && !root.only-box && !(self.hits-top && self.hits-bottom);
+        visible: root.picking && !root.bars-hidden && !root.only-box && !(self.hits-top && self.hits-bottom);
         x: (root.width - self.width) / 2;
         y: self.hits-top ? self.bottom-y : self.top-y;
         width: mhl.preferred-width;
@@ -626,7 +577,7 @@ export component Overlay inherits Window {
                 seg := HorizontalLayout {
                     padding: 2px;
                     spacing: 2px;
-                    for m[i] in ["Area", "Window", "Screen", "Free"]: Rectangle {
+                    for m[i] in ["Area", "Window", "Screen", "Freehand"]: Rectangle {
                         width: mt.preferred-width + 20px;
                         border-radius: 5px;
                         background: i == root.mode ? B.accent : mta.has-hover ? B.hover : transparent;
@@ -658,260 +609,40 @@ export component Overlay inherits Window {
         }
     }
 
-    // --- options bar (above the box) ----------------------------------------------------------------------
-    property <length> gap: 10px;
+    // --- the one bar ---------------------------------------------------------------------------------------
     property <bool> show-bars: root.has-box && !root.picking && !root.bars-hidden && root.bars-here;
-    property <length> opt-h: 42px;
-    property <length> act-h: 42px;
-    // The actions go below the box; no room there (a box at the bottom of the screen) = ABOVE it, never inside it
-    // over the picture (21 Nov 2026: the bar covered the screenshot, worst on a small box). Only a box
-    // with no room above or below (almost the whole screen high) gets them inside.
-    property <bool> act-below: root.uby + root.ubh + 12px + root.act-h <= root.height - 8px;
-    property <bool> act-above: !root.act-below && root.uby - 12px - root.act-h >= 72px;
-    property <length> act-y: root.act-below ? root.uby + root.ubh + 12px
-        : root.act-above ? root.uby - 12px - root.act-h
-        : max(8px, root.uby + root.ubh - root.act-h - 8px);
-    // the options sit above the box (above the actions when those are up there too), else below the actions
-    property <length> opt-top: root.act-above ? root.act-y : root.uby;
-    property <bool> opt-above: root.opt-top - root.opt-h - root.gap >= 72px;
-    property <length> opt-y: root.opt-above ? root.opt-top - root.opt-h - root.gap
-        : (root.act-below && root.uby + root.ubh + 12px + root.act-h + 8px + root.opt-h <= root.height - 8px) ? root.uby + root.ubh + 12px + root.act-h + 8px
-        : max(72px, root.uby + 8px);
-    property <bool> small: root.ubw < 420px;
-    // where the tool strip goes (right of the box, else left, else inside): the options bar keeps clear of it
-    property <length> strip-w: 46px;
-    property <length> strip-right-x: root.ubx + root.ubw + 12px;
-    property <length> strip-left-x: root.ubx - 12px - root.strip-w;
-    property <bool> strip-right: root.strip-right-x + root.strip-w <= root.width - 8px;
-    property <length> strip-x: root.strip-right ? root.strip-right-x : root.strip-left-x >= 8px ? root.strip-left-x : root.ubx + root.ubw - root.strip-w - 8px;
+    // Under the box; no room there (a box at the bottom of the screen) = above it, over the size text, never over the
+    // picture (21 Nov 2026: a bar covered the screenshot, worst on a small box). Only a box almost the whole screen high
+    // gets it inside. A library picture has its own bar at the top.
+    property <length> head: root.only-box ? 72px : 8px;
+    property <bool> dock-below: root.uby + root.ubh + 12px + dock.height <= root.height - 8px;
+    property <bool> dock-above: !root.dock-below && root.uby - 28px - dock.height >= root.head;
+    property <bool> tips-below: !root.dock-below && dock.y < 48px;
+    changed tips-below => { Dk.tips-below = root.tips-below; }
+    changed width => { Dk.win-w = root.width; }
+    init => { Dk.win-w = root.width; }
 
-    Rectangle {
+    dock := Dock {
         opacity: root.step-back(self.x, self.y, self.width, self.height);
         animate opacity { duration: 140ms; }
         visible: root.show-bars;
-        // a box narrower than the bar: it shifts left instead of running under the tool strip (21 Nov 2026)
-        x: max(8px, min(min(root.ubx, root.width - self.width - 8px), root.strip-right ? root.strip-x - 8px - self.width : root.ubx));
-        y: root.opt-y;
-        width: ohl.preferred-width;
-        height: root.opt-h;
-        border-radius: 10px;
-        background: B.bar;
-        border-width: 1px;
-        border-color: B.line;
-        drop-shadow-blur: 30px;
-        drop-shadow-color: #00000099;
-        opts-ta := TouchArea { }
-        ohl := HorizontalLayout {
-            padding-left: 10px;
-            padding-right: 6px;
-            spacing: 12px;
-            HorizontalLayout {
-                spacing: 6px;
-                Text { text: root.tool-name; color: B.text; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
-                if root.tool-key != "": Kbd { y: (parent.height - self.height) / 2; text: root.tool-key; }
-                if root.blur-look != "": Text { text: root.blur-look; color: B.muted; font-size: 12px; vertical-alignment: center; }
-            }
-            if root.has-color: HorizontalLayout {
-                spacing: 7px;
-                for c[i] in root.palette: Rectangle {
-                    width: 22px;
-                    Rectangle {
-                        x: 2px;
-                        y: (parent.height - 18px) / 2;
-                        width: 18px;
-                        height: 18px;
-                        border-radius: 9px;
-                        background: c;
-                        border-width: 1px;
-                        border-color: #00000033;
-                    }
-                    if i == root.color-idx: Rectangle {
-                        x: -1px;
-                        y: (parent.height - 24px) / 2;
-                        width: 24px;
-                        height: 24px;
-                        border-radius: 12px;
-                        border-width: 2px;
-                        border-color: B.text;
-                    }
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.cmd("color" + (i + 1)); }
-                    }
-                }
-                Kbd { y: (parent.height - self.height) / 2; text: "1–8"; }
-            }
-            if root.has-emoji: HorizontalLayout {
-                spacing: 2px;
-                for e in root.emojis: Rectangle {
-                    width: 26px;
-                    Rectangle {
-                        y: (parent.height - 26px) / 2;
-                        height: 26px;
-                        border-radius: 6px;
-                        background: e.id == root.emoji ? B.accent.with-alpha(0.22) : eta.has-hover ? B.hover : transparent;
-                        Image { x: 4px; y: 4px; width: 18px; height: 18px; source: e.pic; }
-                        eta := TouchArea { mouse-cursor: pointer; clicked => { root.cmd("emoji:" + e.id); } }
-                    }
-                }
-            }
-            if root.has-emoji && root.has-size: Rectangle { width: 1px; Rectangle { y: 11px; height: parent.height - 22px; background: B.line; } }
-            if root.has-color && root.has-size: Rectangle { width: 1px; Rectangle { y: 11px; height: parent.height - 22px; background: B.line; } }
-            if root.has-size: HorizontalLayout {
-                spacing: 6px;
-                Text { text: "Size"; color: B.muted; font-size: 12.5px; vertical-alignment: center; }
-                Rectangle {
-                    width: 86px;
-                    property <float> frac: clamp((root.size-v - root.size-lo) / max(1, root.size-hi - root.size-lo), 0, 1);
-                    Rectangle { x: 6px; y: (parent.height - 4px) / 2; width: parent.width - 12px; height: 4px; border-radius: 2px; background: B.line; }
-                    Rectangle { x: 6px; y: (parent.height - 4px) / 2; width: (parent.width - 12px) * parent.frac; height: 4px; border-radius: 2px; background: B.accent; }
-                    Rectangle {
-                        x: (parent.width - 12px) * parent.frac;
-                        y: (parent.height - 12px) / 2;
-                        width: 12px;
-                        height: 12px;
-                        border-radius: 6px;
-                        background: white;
-                        drop-shadow-blur: 3px;
-                        drop-shadow-color: #00000066;
-                    }
-                    sta := TouchArea {
-                        mouse-cursor: pointer;
-                        function at(px: length) {
-                            root.size-set(root.size-lo + clamp((px - 6px) / (self.width - 12px), 0, 1) * (root.size-hi - root.size-lo));
-                        }
-                        pointer-event(e) => {
-                            if e.kind == PointerEventKind.down || (e.kind == PointerEventKind.move && self.pressed) {
-                                self.at(self.mouse-x);
-                            }
-                        }
-                        scroll-event(e) => {
-                            root.size-set(root.size-v + (e.delta-y > 0 ? 1 : -1));
-                            accept
-                        }
-                    }
-                }
-                Text { text: root.size-text; color: B.muted; font-size: 12.5px; vertical-alignment: center; min-width: 40px; }
-                Kbd { y: (parent.height - self.height) / 2; text: "[ ]"; }
-            }
-            if root.has-fill: Sw { text: "Fill"; on: root.fill; clicked => { root.cmd("fill"); } }
-            if root.has-shadow: Sw { text: root.tool == 8 ? "Outline" : "Shadow"; on: root.shadow; clicked => { root.cmd("shadow"); } }
-            Rectangle { width: 1px; Rectangle { y: 11px; height: parent.height - 22px; background: B.line; } }
-            HorizontalLayout {
-                spacing: 2px;
-                // centred in the bar like everything else (they sat at its top - 21 Nov 2026)
-                BarBtn { y: (parent.height - self.height) / 2; icon: I.undo; kbd-plain: "Ctrl Z"; dim: !root.can-undo; clicked => { root.cmd("undo"); } }
-                BarBtn { y: (parent.height - self.height) / 2; icon: I.redo; kbd-plain: "Ctrl ⇧ Z"; dim: !root.can-redo; clicked => { root.cmd("redo"); } }
-            }
-        }
+        x: clamp(root.ubx + root.ubw - self.width, 8px, max(8px, root.width - self.width - 8px));
+        y: root.dock-below ? root.uby + root.ubh + 12px
+            : root.dock-above ? root.uby - 28px - self.height
+            : max(root.head, root.uby + root.ubh - self.height - 10px);
     }
-
-    // --- tool strip (right of the box) --------------------------------------------------------------------
-    Rectangle {
-        opacity: root.step-back(self.x, self.y, self.width, self.height);
-        animate opacity { duration: 140ms; }
-        visible: root.show-bars;
-        x: root.strip-x;
-        y: min(max(72px, root.uby), root.height - self.height - 8px);
-        width: root.strip-w;
-        height: tvl.preferred-height;
-        border-radius: 10px;
-        background: B.bar;
-        border-width: 1px;
-        border-color: B.line;
-        drop-shadow-blur: 30px;
-        drop-shadow-color: #00000099;
-        tools-ta := TouchArea { }
-        tvl := VerticalLayout {
-            padding: 5px;
-            spacing: 2px;
-            for t[i] in root.tools: VerticalLayout {
-                spacing: 2px;
-                if t.sep: Rectangle { height: 7px; Rectangle { x: 6px; y: 3px; width: parent.width - 12px; height: 1px; background: B.line; } }
-                Rectangle {
-                    // square, like every other icon button (20 Nov 2026 size pass)
-                    height: 36px;
-                    width: 36px;
-                    border-radius: 7px;
-                    background: i == root.tool ? B.accent.with-alpha(0.22) : tta.has-hover ? B.hover : transparent;
-                    Ico {
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        commands: t.icon;
-                        stroke: i == root.tool ? B.accent : tta.has-hover ? B.text : B.muted;
-                    }
-                    tta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.cmd(t.id); }
-                    }
-                    if tta.has-hover: Rectangle {
-                        // name tip on the far side
-                        x: -self.width - 8px;
-                        y: (parent.height - self.height) / 2;
-                        // the keys are in the tip ("Arrow · A, Alt 4"), not squeezed into the button's corner (20 Nov 2026)
-                        width: tipl.preferred-width + 20px;
-                        height: 28px;
-                        border-radius: 6px;
-                        background: B.bar;
-                        border-width: 1px;
-                        border-color: B.line;
-                        tipl := HorizontalLayout {
-                            x: 10px;
-                            spacing: 8px;
-                            Text { text: t.name; color: B.text; font-size: 12px; vertical-alignment: center; }
-                        }
-                    }
-                }
-            }
-        }
+    // over the button that opened it; under the bar when there's no room above
+    if root.show-bars && Dk.pop == 1: ColourPanel {
+        x: clamp(dock.x + dock.dot-x + 16px - 128px, 8px, root.width - self.width - 8px);
+        y: dock.y - self.height - 10px >= 8px ? dock.y - self.height - 10px : max(8px, min(dock.y + dock.height + 10px, root.height - self.height - 8px));
+        init => { root.panel-hov = false; }
+        changed hov => { root.panel-hov = self.hov; }
     }
-
-    // --- size chip + actions (below the box) --------------------------------------------------------------
-    if root.show-bars: Rectangle {
-        opacity: root.step-back(self.x, self.y, self.width, self.height);
-        animate opacity { duration: 140ms; }
-        x: max(8px, root.ubx);
-        y: root.act-y + (root.act-h - self.height) / 2;
-        width: cst.preferred-width + 18px;
-        height: 24px;
-        border-radius: 6px;
-        background: B.accent;
-        // a narrow box: no room next to the actions (and never inside the box over the picture)
-        visible: root.ubw > 260px && (root.act-below || root.act-above);
-        cst := Text { text: root.size-label; color: B.on-accent; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-    }
-    Rectangle {
-        opacity: root.step-back(self.x, self.y, self.width, self.height);
-        animate opacity { duration: 140ms; }
-        visible: root.show-bars && root.bar-any;
-        x: min(max(8px, root.ubx + root.ubw - self.width), root.width - self.width - 8px);
-        y: root.act-y;
-        width: ahl.preferred-width;
-        height: root.act-h;
-        border-radius: 10px;
-        background: B.bar;
-        border-width: 1px;
-        border-color: B.line;
-        drop-shadow-blur: 30px;
-        drop-shadow-color: #00000099;
-        acts-ta := TouchArea { }
-        ahl := HorizontalLayout {
-            padding: 5px;
-            spacing: 3px;
-            for b[i] in root.bar-items: HorizontalLayout {
-                spacing: 3px;
-                // Done: a line before it, just the check + its key (as before the bar was customizable)
-                if b.id == "done" && i > 0: Rectangle { width: 9px; Rectangle { x: 4px; y: 10px; width: 1px; height: parent.height - 20px; background: B.line; } }
-                if b.id == "done": BarBtn { icon: I.check; icon-accent: true; kbd-plain: b.kbd; clicked => { root.cmd(b.id); } }
-                if b.id != "done": BarBtn {
-                    icon: root.bar-icon(b.id);
-                    text: root.small ? "" : b.text;
-                    kbd-plain: root.small ? "" : b.kbd;
-                    primary: b.id == "link";
-                    clicked => { root.cmd(b.id); }
-                }
-            }
-        }
+    if root.show-bars && Dk.pop == 2: MorePanel {
+        x: clamp(dock.x + dock.more-x + 16px - self.width / 2, 8px, root.width - self.width - 8px);
+        y: dock.y - self.height - 10px >= 8px ? dock.y - self.height - 10px : max(8px, min(dock.y + dock.height + 10px, root.height - self.height - 8px));
+        init => { root.panel-hov = false; }
+        changed hov => { root.panel-hov = self.hov; }
     }
 
     // --- key sheet (? / F1) --------------------------------------------------------------------------------

@@ -1,8 +1,9 @@
-//! Free shape (the 4th mode next to Area / Window / Screen): drag any outline round what you want. The box becomes the
+//! Freehand (the 4th mode next to Area / Window / Screen): drag any outline round what you want. The box becomes the
 //! outline's bounds and the outline is kept relative to the box (0..1), so moving or resizing the box takes it along.
 //! Outside the outline the saved PNG is see-through (JPEG: white) and the frozen screen is dimmed there.
 
 use crate::shapes::{Pic, R};
+use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
 /// Points closer than this (picture px) to the last one are dropped while drawing
 pub const STEP: f32 = 2.0;
@@ -83,20 +84,35 @@ pub fn path_cmds(pts: &[(f32, f32)], close: bool) -> String {
     s
 }
 
-/// The dim between the box and the outline: the box clockwise, the outline the other way round, so the outline is a
-/// hole whatever fill rule draws it
-pub fn dim_cmds(x0: f32, y0: f32, x1: f32, y1: f32, pts: &[(f32, f32)]) -> String {
-    let mut o = pts.to_vec();
-    if area(&o) > 0.0 {
-        o.reverse();
-    }
-    format!("{} {}", path_cmds(&[(x0, y0), (x1, y0), (x1, y1), (x0, y1)], true), path_cmds(&o, true))
+/// The dim between the box and the outline, as a picture to lay over the box (its points 0..1 of the box, its size in screen
+/// px). A picture and not a Path: the software renderer draws a whole Path again when a redraw touches any part of it, so a
+/// see-through one got darker each time. A big box gets a smaller picture; the edge lies under the outline's line.
+pub fn dim_pic(rel: &[(f32, f32)], w: f32, h: f32) -> Image {
+    type Last = Option<(Vec<(f32, f32)>, u32, u32, Image)>;
+    thread_local!(static LAST: std::cell::RefCell<Last> = const { std::cell::RefCell::new(None) });
+    let k = (900.0 / w.max(h)).min(1.0);
+    let (pw, ph) = (((w * k) as u32).max(1), ((h * k) as u32).max(1));
+    LAST.with(|l| {
+        let mut l = l.borrow_mut();
+        if let Some((r, a, b, i)) = l.as_ref() {
+            if r == rel && (*a, *b) == (pw, ph) {
+                return i.clone();
+            }
+        }
+        let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(pw, ph);
+        if let Some(m) = mask(pw, ph, rel) {
+            for (px, m) in buf.make_mut_slice().iter_mut().zip(m.data()) {
+                px.a = ((255 - *m as u32) * DIM / 255) as u8;
+            }
+        }
+        let i = Image::from_rgba8_premultiplied(buf);
+        *l = Some((rel.to_vec(), pw, ph, i.clone()));
+        i
+    })
 }
 
-/// Twice the signed area (screen y points down: clockwise > 0)
-fn area(pts: &[(f32, f32)]) -> f32 {
-    (0..pts.len()).map(|i| { let (a, b) = (pts[i], pts[(i + 1) % pts.len()]); a.0 * b.1 - b.0 * a.1 }).sum()
-}
+/// how dark it is round the box (#0000007a, the same as in overlay.slint)
+const DIM: u32 = 0x7a;
 
 #[cfg(test)]
 mod tests {
@@ -138,10 +154,23 @@ mod tests {
         assert_eq!(path_cmds(&[(1.0, 2.0), (3.5, 4.3), (5.0, 6.0)], true), "M 1.0 2.0 L 3.5 4.3 L 5.0 6.0 Z");
         assert_eq!(path_cmds(&[(1.0, 2.0), (3.0, 4.0)], true), "M 1.0 2.0 L 3.0 4.0");
         assert_eq!(path_cmds(&[], true), "");
-        // the outline runs against the box whichever way it was drawn
-        let cw = [(1.0, 1.0), (2.0, 1.0), (2.0, 2.0)];
-        let ccw = [(2.0, 2.0), (2.0, 1.0), (1.0, 1.0)];
-        assert_eq!(dim_cmds(0.0, 0.0, 3.0, 3.0, &cw), dim_cmds(0.0, 0.0, 3.0, 3.0, &ccw));
-        assert!(dim_cmds(0.0, 0.0, 3.0, 3.0, &cw).ends_with("M 2.0 2.0 L 2.0 1.0 L 1.0 1.0 Z"));
+    }
+
+    #[test]
+    fn the_dim_leaves_the_shape_bright() {
+        let at = |rel: &[(f32, f32)], w: f32, h: f32, x: f32, y: f32| {
+            let b = dim_pic(rel, w, h).to_rgba8_premultiplied().unwrap();
+            assert!(b.width() <= 900 && b.height() <= 900, "a big box gets a smaller picture");
+            b.as_slice()[(y * b.height() as f32) as usize * b.width() as usize + (x * b.width() as f32) as usize]
+        };
+        let cw = [(0.2, 0.2), (0.8, 0.2), (0.8, 0.8), (0.2, 0.8)];
+        let mut ccw = cw;
+        ccw.reverse();
+        // whichever way it was drawn
+        for rel in [&cw, &ccw] {
+            assert_eq!(at(rel, 100.0, 50.0, 0.5, 0.5).a, 0);
+            assert_eq!(at(rel, 100.0, 50.0, 0.1, 0.5), Rgba8Pixel { r: 0, g: 0, b: 0, a: 0x7a });
+        }
+        assert_eq!(at(&cw, 2560.0, 1440.0, 0.5, 0.05).a, 0x7a);
     }
 }

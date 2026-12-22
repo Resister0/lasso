@@ -9,6 +9,7 @@ use crate::shapes::{dist, Doc, Kind, Pic, Shape, Tool, IR, R};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod colour;
 mod hover;
 mod live;
 
@@ -245,6 +246,8 @@ pub struct Editor {
     typing_was: Option<Shape>,
     /// repeated small changes (wheel / [ ] on the same shapes) share one undo step
     last_tag: Option<String>,
+    /// the colour panel's eyedropper is out: the tool and the selection to go back to
+    pick_back: Option<(Tool, Vec<usize>)>,
 }
 
 impl Editor {
@@ -307,6 +310,7 @@ impl Editor {
             typing_new: false,
             typing_was: None,
             last_tag: None,
+            pick_back: None,
         }
     }
 
@@ -614,13 +618,7 @@ impl Editor {
                     }
                 }
             }
-            Tool::Picker => {
-                let c = self.doc.base.at(p.0 as i32, p.1 as i32);
-                let hex = crate::colour::text([c[0], c[1], c[2]], self.colour_fmt);
-                fx.push(Fx::Clip(hex.clone()));
-                fx.push(Fx::Toast(format!("Copied {hex} - the drawing tools use it now")));
-                self.pick_colour([c[0], c[1], c[2], 255]);
-            }
+            Tool::Picker => fx.extend(self.press_picker(p)),
             Tool::Text => {
                 if let Some(i) = self.shape_at(p).filter(|&i| matches!(self.doc.shapes[i].kind, Kind::Text { .. })) {
                     self.start_typing(i, false);
@@ -1148,7 +1146,7 @@ impl Editor {
         }
         if let Some(n) = a.strip_prefix("color").and_then(|n| n.parse::<usize>().ok()) {
             if (1..=8).contains(&n) {
-                self.set_color(n as i32 - 1, PALETTE[n - 1]);
+                self.set_color(PALETTE[n - 1]);
             }
             return vec![];
         }
@@ -1207,7 +1205,7 @@ impl Editor {
             "take_colour" => {
                 let c = self.doc.base.at(self.mouse.0 as i32, self.mouse.1 as i32);
                 let hex = crate::colour::text([c[0], c[1], c[2]], self.colour_fmt);
-                self.pick_colour([c[0], c[1], c[2], 255]);
+                self.set_color([c[0], c[1], c[2], 255]);
                 return vec![Fx::Clip(hex.clone()), Fx::Toast(format!("Drawing with {hex} (copied)"))];
             }
             "next_shape" | "prev_shape" => {
@@ -1449,6 +1447,7 @@ impl Editor {
 
     pub fn set_tool(&mut self, t: Tool) {
         self.stop_typing();
+        self.pick_back = None;
         if t == Tool::Blur && self.tool == Tool::Blur {
             // B again: switch the look (pixelate <-> blur), also on a selected blur
             self.pixelate = !self.pixelate;
@@ -1471,49 +1470,6 @@ impl Editor {
         }
         self.tool = t;
         self.changed();
-    }
-
-    pub fn set_color(&mut self, idx: i32, c: [u8; 4]) {
-        let t = self.tool;
-        if let Some(st) = self.styles.get_mut(&t) {
-            st.color = c;
-            st.color_idx = idx;
-        }
-        // drawing tools share the colour (pick red once, every tool draws red), except the highlighter
-        if t != Tool::Highlight {
-            for (k, st) in self.styles.iter_mut() {
-                if *k != Tool::Highlight && k.has_color() {
-                    st.color = c;
-                    st.color_idx = idx;
-                }
-            }
-        }
-        if self.colour_goes_to_sel() {
-            self.apply_sel(|s| s.color = c);
-        } else {
-            self.changed();
-        }
-    }
-
-    /// A new colour changes a shape only when you picked it with Select or are typing in it. A shape just drawn
-    /// stays selected without showing it, so it kept getting the colour meant for the next one (24 Nov 2026).
-    pub fn colour_goes_to_sel(&self) -> bool {
-        self.tool == Tool::Select || self.typing.is_some()
-    }
-
-    /// A colour from the picture becomes the drawing colour (no palette dot is lit for it)
-    fn pick_colour(&mut self, c: [u8; 4]) {
-        if self.tool == Tool::Picker {
-            // the colour goes to the drawing tools, not to the picker itself
-            for (k, st) in self.styles.iter_mut() {
-                if *k != Tool::Highlight && k.has_color() {
-                    st.color = c;
-                    st.color_idx = -1;
-                }
-            }
-        } else {
-            self.set_color(-1, c);
-        }
     }
 
     fn apply_sel(&mut self, f: impl Fn(&mut Shape)) {
@@ -1548,7 +1504,8 @@ impl Editor {
     pub fn set_size(&mut self, v: f32) {
         let t = if self.sel.len() == 1 { self.shape_tool(self.sel[0]) } else { self.tool };
         let (lo, hi, _) = t.size_range();
-        let v = v.clamp(lo, hi).round();
+        // the magnifier's zoom goes in halves
+        let v = if t == Tool::Magnify { (v.clamp(lo, hi) * 2.0).round() / 2.0 } else { v.clamp(lo, hi).round() };
         if let Some(st) = self.styles.get_mut(&t) {
             st.size = v;
         }
@@ -2193,7 +2150,7 @@ mod tests {
         // picked with Select: the colour does change it
         e.set_tool(Tool::Select);
         e.sel = vec![0];
-        e.set_color(2, PALETTE[2]);
+        e.set_color(PALETTE[2]);
         assert_eq!(e.doc.shapes[0].color, PALETTE[2]);
         assert_eq!(e.doc.shapes[1].color, PALETTE[other]);
         // text being typed takes the colour too
@@ -2201,7 +2158,7 @@ mod tests {
         e.pointer_down(130.0, 180.0, 1);
         e.pointer_up(130.0, 180.0);
         e.key(&k("H"));
-        e.set_color(3, PALETTE[3]);
+        e.set_color(PALETTE[3]);
         assert_eq!(e.doc.shapes[2].color, PALETTE[3]);
     }
 
