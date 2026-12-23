@@ -213,6 +213,14 @@ fn cancel_with(id: &str, remove: impl FnOnce() + Send + 'static) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_library_without_settings_keeps_what_it_has() {
+        assert_eq!(super::limits_for((0, 0)), (500, 90));
+        assert_eq!(super::limits_for((40, 60)), (500, 90));
+        assert_eq!(super::limits_for((700, 200)), (2000, 365));
+        assert_eq!(super::limits_for((2500, 500)), (2500, 530));
+    }
+
+    #[test]
     fn next_picture_newest_first() {
         let names: Vec<String> = ["20261204-1200-0001", "20261203-0900-0002", "20261201-0800-0003"].map(String::from).to_vec();
         assert_eq!(super::step_in(&names, "20261203-0900-0002", 1).as_deref(), Some("20261201-0800-0003"));
@@ -417,6 +425,20 @@ pub fn prune_after_new(keep: usize, days: i64) {
     if n > keep.max(1) || (days > 0 && day_old) {
         prune(keep, days);
     }
+}
+
+/// How much is in the library: how many captures, and the oldest one's age in days
+pub fn reach() -> (usize, i64) {
+    let now = crate::util::unix_now();
+    let Ok(rd) = std::fs::read_dir(crate::paths::library_dir()) else { return (0, 0) };
+    rd.flatten()
+        .filter_map(|e| load_state(&e.file_name().to_string_lossy()))
+        .fold((0, 0), |(n, age), st| (n + 1, age.max((now - st.created) / 86400)))
+}
+
+/// The limits (captures, days) for a library without settings: the usual ones, or enough for what is there already
+pub fn limits_for((n, age): (usize, i64)) -> (usize, i64) {
+    (if n < 500 { 500 } else { n.max(2000) }, if age < 90 { 90 } else { (age + 30).max(365) })
 }
 
 /// Keep the newest `keep` captures and none older than `days` (the save folder is never touched).

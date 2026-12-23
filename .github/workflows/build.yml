@@ -227,6 +227,9 @@ jobs:
           echo "c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d  $T/linuxdeploy" | sha256sum -c -
           curl -fsSL --retry 3 -o "$T/appimagetool" https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
           echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  $T/appimagetool" | sha256sum -c -
+          # the front part of the AppImage: without --runtime-file appimagetool fetches the "continuous" one, which changes too
+          curl -fsSL --retry 3 -o "$T/runtime" https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          echo "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  $T/runtime" | sha256sum -c -
           chmod +x "$T/linuxdeploy" "$T/appimagetool"
           # the id = Lasso's Wayland app_id / X11 class (src/desktop.rs APP_ID): desktop file + icon must have exactly
           # that name, or KDE / GNOME show no icon
@@ -243,7 +246,7 @@ jobs:
           readelf -d AppDir/usr/lib/libxkbcommon-x11.so.0 | grep -q 'RUNPATH.*\$ORIGIN' || { echo 'libxkbcommon-x11 has no $ORIGIN RUNPATH'; exit 1; }
           if ldd AppDir/usr/lib/libxkbcommon-x11.so.0 | grep 'not found'; then echo "bundled libxkbcommon-x11 misses libraries"; exit 1; fi
           ls AppDir/usr/lib; du -sh AppDir
-          ARCH=x86_64 "$T/appimagetool" --no-appstream -u "$INFO" AppDir Lasso-x86_64.AppImage
+          ARCH=x86_64 "$T/appimagetool" --no-appstream --runtime-file "$T/runtime" -u "$INFO" AppDir Lasso-x86_64.AppImage
           chmod +x Lasso-x86_64.AppImage
           # read the update information - don't RUN the AppImage (it would start Lasso on a runner without a display)
           objcopy --dump-section .upd_info="$T/upd_info" Lasso-x86_64.AppImage /dev/null

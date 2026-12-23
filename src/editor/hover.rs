@@ -77,7 +77,7 @@ impl Editor {
         match &self.drag {
             Some(Drag::ResizeBox { handle, .. }) => return ARROWS[*handle as usize % 8],
             Some(Drag::ResizeShape { idx, handle, .. }) => return self.end_or_arrow(*idx, *handle),
-            Some(Drag::MoveBox { .. } | Drag::MoveSel { .. }) => return "move",
+            Some(Drag::MoveBox { .. } | Drag::MoveSel { .. } | Drag::OnText { .. }) => return "move",
             Some(Drag::Pan { .. }) => return "grabbing",
             Some(_) => return "crosshair",
             None => {}
@@ -105,7 +105,11 @@ impl Editor {
             // a drag that starts outside the box makes a new one
             _ if !b.contains(p) => "crosshair",
             Tool::Select => "move",
-            Tool::Text => "text",
+            // a placed text can be dragged; in the one being written the text pointer stays
+            Tool::Text => match self.shape_at(p) {
+                Some(i) if self.typing != Some(i) && matches!(self.doc.shapes[i].kind, Kind::Text { .. }) => "move",
+                _ => "text",
+            },
             Tool::Step | Tool::Emoji => "pointer",
             _ => "crosshair",
         }

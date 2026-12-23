@@ -60,3 +60,35 @@ FunctionEnd
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro LassoStop
 !macroend
+
+; "Delete the application data" in the uninstaller: Tauri's script removes the folders named after the identifier
+; (app.sonela.lasso), and Lasso keeps nothing there. Its settings and log are in %APPDATA%\Lasso, the pictures handed out by
+; dragging and the rclone it downloads in %LOCALAPPDATA%\Lasso (src/paths.rs, src/clouds.rs). Neither folder goes as a whole:
+; - "library" is the person's own captures, and the program is there too
+; - share-device.json and share-links.json are the only way to stop links that were shared without an account
+; - RMDir /r follows a folder link, and somebody can have pictures of their own in there: so by name, then the folder if empty
+; Without the tick, and in an update, everything stays.
+!macro NSIS_HOOK_POSTUNINSTALL
+  ${If} $DeleteAppDataCheckboxState = 1
+  ${AndIf} $UpdateMode <> 1
+    SetShellVarContext current
+    Delete "$APPDATA\Lasso\*.ini"
+    Delete "$APPDATA\Lasso\*.ini.tmp*"
+    Delete "$APPDATA\Lasso\lasso.*"
+    Delete "$APPDATA\Lasso\kde_keys.txt"
+    Delete "$APPDATA\Lasso\echo-copies.txt"
+    Delete "$APPDATA\Lasso\echo-relinked"
+    Delete "$APPDATA\Lasso\rclone.conf"
+    Delete "$APPDATA\Lasso\places.json"
+    Delete "$APPDATA\Lasso\backup.json"
+    Delete "$APPDATA\Lasso\backup-*.json"
+    Delete "$APPDATA\Lasso\backup-*.txt"
+    Delete "$APPDATA\Lasso\backup-picture.png"
+    Delete "$APPDATA\Lasso\share-account.json"
+    RMDir "$APPDATA\Lasso"
+    Delete "$LOCALAPPDATA\Lasso\drag\*.*"
+    RMDir "$LOCALAPPDATA\Lasso\drag"
+    RMDir /r "$LOCALAPPDATA\Lasso\rclone"
+    RMDir "$LOCALAPPDATA\Lasso"
+  ${EndIf}
+!macroend

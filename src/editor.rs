@@ -12,6 +12,7 @@ use std::sync::Arc;
 mod colour;
 mod hover;
 mod live;
+mod textmove;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -171,6 +172,8 @@ enum Drag {
     ResizeBox { handle: u8, orig: R, start: (f32, f32) },
     Draw { idx: usize, start: (f32, f32) },
     MoveSel { last: (f32, f32), moved: bool },
+    /// pressed on this text with the Text tool: a click or a move (textmove.rs)
+    OnText { i: usize, start: (f32, f32) },
     ResizeShape { idx: usize, handle: u8, orig: Shape, start: (f32, f32) },
     /// a library picture zoomed in: the drag moves it around (screen px)
     Pan { last: (f32, f32) },
@@ -359,6 +362,9 @@ impl Editor {
         self.boxr.map(|b| b.ir().clamp(self.doc.base.w as i32, self.doc.base.h as i32)).filter(|b| !b.is_empty())
     }
 
+    pub fn box_shown(&self) -> Option<R> {
+        self.boxr.map(|b| b.whole())
+    }
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -377,7 +383,7 @@ impl Editor {
     }
     /// The finished outline in picture px (follows the box)
     pub fn outline_px(&self) -> Option<Vec<(f32, f32)>> {
-        Some(crate::freeform::in_box(self.outline.as_ref()?, &self.boxr?))
+        Some(crate::freeform::in_box(self.outline.as_ref()?, &self.box_shown()?))
     }
     pub fn drawing(&self) -> bool {
         matches!(self.drag, Some(Drag::Draw { .. }) | Some(Drag::MoveSel { .. }) | Some(Drag::ResizeShape { .. }))
@@ -550,6 +556,7 @@ impl Editor {
         if let Some(t) = self.typing {
             let inside = self.doc.shapes.get(t).map(|s| s.hit(p, self.tol())).unwrap_or(false);
             if inside && self.tool == Tool::Text {
+                self.drag = Some(Drag::OnText { i: t, start: p });
                 return fx;
             }
             self.stop_typing();
@@ -613,6 +620,7 @@ impl Editor {
                 } else {
                     self.sel.clear();
                     if b.contains(p) {
+                        self.boxr = self.box_shown(); // whole pixels, or its size flips by one while it moves
                         self.checkpoint();
                         self.drag = Some(Drag::MoveBox { last: p });
                     }
@@ -621,7 +629,7 @@ impl Editor {
             Tool::Picker => fx.extend(self.press_picker(p)),
             Tool::Text => {
                 if let Some(i) = self.shape_at(p).filter(|&i| matches!(self.doc.shapes[i].kind, Kind::Text { .. })) {
-                    self.start_typing(i, false);
+                    self.drag = Some(Drag::OnText { i, start: p });
                 } else if b.contains(p) {
                     self.checkpoint();
                     let (_, h, _, _) = crate::shapes::text_metrics("A", st.size, false, false);
@@ -757,6 +765,7 @@ impl Editor {
                 self.boxr = Some(self.clamp_box(r));
                 self.changed();
             }
+            Drag::OnText { i, start } => self.drag_text(i, start, p),
             Drag::MoveSel { last, .. } => {
                 let (dx, dy) = (p.0 - last.0, p.1 - last.1);
                 for &i in &self.sel.clone() {
@@ -871,7 +880,7 @@ impl Editor {
                     if b.w < 2.0 || b.h < 2.0 {
                         self.boxr = None;
                     } else {
-                        self.take_box(b);
+                        self.take_box(b.whole());
                     }
                 }
             }
@@ -889,6 +898,7 @@ impl Editor {
                     self.changed();
                 }
             }
+            Drag::OnText { i, .. } => self.click_text(i),
             Drag::MoveSel { moved, .. } => {
                 if !moved {
                     self.drop_checkpoint();
@@ -898,6 +908,7 @@ impl Editor {
                 if self.boxr == Some(orig) {
                     self.drop_checkpoint();
                 }
+                self.boxr = self.box_shown(); // zoomed in, the edge can be grabbed where it's drawn
             }
             Drag::Pan { .. } => {}
             Drag::Free { pts } => {
@@ -931,7 +942,7 @@ impl Editor {
         }
         if let Some(i) = self.shape_at(p) {
             if matches!(self.doc.shapes[i].kind, Kind::Text { .. }) {
-                self.start_typing(i, false);
+                self.click_text(i);
                 return vec![];
             }
         }
@@ -1520,7 +1531,7 @@ impl Editor {
 
     fn bump_size(&mut self, dir: f32) {
         let t = if self.sel.len() == 1 { self.shape_tool(self.sel[0]) } else { self.tool };
-        let cur = if self.sel.len() == 1 { self.doc.shapes[self.sel[0]].size } else { self.style().size };
+        let cur = self.sel.first().filter(|_| self.sel.len() == 1).and_then(|&i| self.doc.shapes.get(i)).map_or(self.style().size, |s| s.size);
         let (lo, hi, _) = t.size_range();
         let step = if hi > 50.0 { 2.0 } else { 1.0 } * if self.last_shift { 5.0 } else { 1.0 };
         self.set_size((cur + dir * step).clamp(lo.min(cur), hi.max(cur)));
@@ -2314,5 +2325,11 @@ mod tests {
         assert_eq!(e.phase, Phase::Pick);
         assert_eq!(e.boxr, None);
         assert_eq!(e.outline, None);
+    }
+    /// a dragged corner between two pixels: the box is drawn where it's saved, and the opposite corner stays put
+    #[test] fn a_dragged_corner_is_drawn_on_whole_pixels() {
+        let mut e = ed();
+        e.set_box(R::new(100.0, 100.0, 200.0, 150.0)); e.pointer_down(100.0, 100.0, 1);
+        for i in 1..40 { e.pointer_move(100.0 + i as f32 * 0.37, 100.0 + i as f32 * 0.61); let b = e.box_shown().unwrap(); assert_eq!((b, b.r(), b.b()), (e.box_ir().unwrap().f(), 300.0, 250.0)); }
     }
 }

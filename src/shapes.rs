@@ -85,6 +85,12 @@ impl R {
         let y = self.y.round() as i32;
         IR { x, y, w: (self.r().round() as i32 - x).max(0), h: (self.b().round() as i32 - y).max(0) }
     }
+    /// The same rectangle on whole pixels, as it's saved. The capture box is always drawn from this one: the mouse gives
+    /// positions between two pixels, and the bright picture in the box is cut at whole ones. Drawn at the mouse's place it was
+    /// stretched by up to a pixel, another way with every move, so it wobbled while a corner was dragged (23 Dec 2026).
+    pub fn whole(&self) -> R {
+        self.ir().f()
+    }
 }
 
 /// Rectangle in whole pixels.

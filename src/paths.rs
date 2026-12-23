@@ -83,3 +83,19 @@ pub fn runtime_dir() -> PathBuf {
 pub fn socket_path() -> PathBuf {
     runtime_dir().join("lasso.sock")
 }
+
+#[cfg(test)]
+mod tests {
+    /// the uninstaller may only take what Lasso wrote: the captures, the keys of shared links and a person's own files stay
+    #[test]
+    fn the_uninstaller_leaves_captures_and_link_keys() {
+        let nsh = include_str!("../packaging/installer/hooks.nsh");
+        let code: Vec<&str> = nsh.lines().map(str::trim).filter(|l| !l.starts_with(';')).collect();
+        let all: Vec<&&str> = code.iter().filter(|l| l.starts_with("RMDir /r")).collect();
+        assert_eq!(all, [&r#"RMDir /r "$LOCALAPPDATA\Lasso\rclone""#]);
+        assert!(code.iter().any(|l| l.ends_with(r#"\Lasso\*.ini""#)));
+        for keep in ["share-device", "share-links", "library"] {
+            assert!(!code.iter().any(|l| l.contains(keep)), "{keep}");
+        }
+    }
+}

@@ -1743,7 +1743,7 @@ impl App {
         // 100 %: one picture pixel per screen pixel - nearest is the same picture as smooth and much faster to draw
         c.set_pixelated(v.s >= 2.0 || (v.s - 1.0).abs() < 1e-4);
         // the box only on another monitor: this one looks (and acts) like picking - a drag here makes a new box
-        let box_here = e.boxr.filter(|b| (b.w >= 1.0 || e.phase == Phase::Pick) && (!multi || touches(&v.rect(b), &vis)));
+        let box_here = e.box_shown().filter(|b| (b.w >= 1.0 || e.phase == Phase::Pick) && (!multi || touches(&v.rect(b), &vis)));
         let picking = e.phase == Phase::Pick || (multi && box_here.is_none());
         c.set_picking(picking);
         c.set_dragging(e.dragging_box());
@@ -1764,7 +1764,7 @@ impl App {
                 let pts: Vec<(f32, f32)> = o.iter().map(|p| v.to_screen(*p)).map(|p| (lg(p.0), lg(p.1))).collect();
                 c.set_free_line(sh(crate::freeform::path_cmds(&pts, drawing.is_none())));
                 // the dim needs the box the outline belongs to: not while a new outline is drawn next to an old box
-                match e.boxr.filter(|_| drawing.is_none() || e.phase == Phase::Pick) {
+                match e.box_shown().filter(|_| drawing.is_none() || e.phase == Phase::Pick) {
                     Some(b) if pts.len() > 2 && !e.lib_view => {
                         let r = v.rect(&b);
                         c.set_free_dim(crate::freeform::dim_pic(&crate::freeform::to_box(&o, &b), r.w, r.h));

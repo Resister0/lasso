@@ -97,6 +97,12 @@ impl Config {
         }
         if let Ok(s) = std::fs::read_to_string(Self::path()) {
             c.merge_text(&s);
+        } else {
+            // no settings but captures from before (the uninstaller takes the settings and leaves the library): the limits
+            // they were kept with are gone too, and the usual ones would delete the old captures at the first start
+            let (count, days) = crate::library::limits_for(crate::library::reach());
+            c.set("keep_count", count.to_string());
+            c.set("keep_days", days.to_string());
         }
         c
     }
