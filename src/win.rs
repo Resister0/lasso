@@ -304,7 +304,10 @@ fn draw_cursor(pic: &mut Pic, ox: i32, oy: i32) {
 /// main.rs show_overlay on Windows: over monitor `key`, topmost, focused, no flash
 pub fn show_overlay<C: slint::ComponentHandle + 'static>(comp: &C, key: u32) {
     let mons = monitors();
-    let r = mons.get(key as usize).or(mons.first()).map(|m| m.rect).unwrap_or(RECT { left: 0, top: 0, right: 1920, bottom: 1080 });
+    let mut r = mons.get(key as usize).or(mons.first()).map(|m| m.rect).unwrap_or(RECT { left: 0, top: 0, right: 1920, bottom: 1080 });
+    // One row short of the monitor: Windows / the GPU driver treat a borderless OpenGL window of exactly the monitor's
+    // size as exclusive full screen, and after it closed a second monitor could keep showing its last picture
+    r.bottom -= 1;
     overlay::show(comp, r);
 }
 
