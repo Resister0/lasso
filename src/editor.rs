@@ -1187,7 +1187,7 @@ impl Editor {
                     self.checkpoint();
                     let mut new = vec![];
                     for &i in &self.sel {
-                        let mut s = self.doc.shapes[i].clone();
+                        let Some(mut s) = self.doc.shapes.get(i).cloned() else { continue };
                         s.translate(12.0, 12.0);
                         self.doc.shapes.push(s);
                         new.push(self.doc.shapes.len() - 1);
@@ -1220,6 +1220,8 @@ impl Editor {
                 return vec![Fx::Clip(hex.clone()), Fx::Toast(format!("Drawing with {hex} (copied)"))];
             }
             "next_shape" | "prev_shape" => {
+                // first: an empty text goes away here, and the count from before it pointed past the last shape
+                self.stop_typing();
                 let n = self.doc.shapes.len();
                 if n > 0 {
                     let cur = self.sel.last().copied();
@@ -1229,7 +1231,6 @@ impl Editor {
                         (None, true) => 0,
                         (None, false) => n - 1,
                     };
-                    self.stop_typing();
                     self.tool = Tool::Select;
                     self.sel = vec![i];
                     self.changed();
@@ -2331,5 +2332,19 @@ mod tests {
         let mut e = ed();
         e.set_box(R::new(100.0, 100.0, 200.0, 150.0)); e.pointer_down(100.0, 100.0, 1);
         for i in 1..40 { e.pointer_move(100.0 + i as f32 * 0.37, 100.0 + i as f32 * 0.61); let b = e.box_shown().unwrap(); assert_eq!((b, b.r(), b.b()), (e.box_ir().unwrap().f(), 300.0, 250.0)); }
+    }
+    /// 23 Dec 2026: Ctrl+Tab out of an empty text picked a shape that wasn't there any more, and Ctrl+D closed Lasso
+    #[test]
+    fn the_next_shape_after_an_empty_text() {
+        let mut e = ed();
+        e.set_box(R::new(100.0, 100.0, 400.0, 300.0));
+        e.set_tool(Tool::Text);
+        e.pointer_down(200.0, 200.0, 1);
+        e.pointer_up(200.0, 200.0);
+        assert!(e.typing.is_some());
+        e.action("next_shape");
+        assert!(e.sel.iter().all(|&i| i < e.doc.shapes.len()), "{:?}", e.sel);
+        e.action("duplicate");
+        e.action("front");
     }
 }

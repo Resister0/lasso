@@ -28,6 +28,8 @@ struct Server {
     shares: HashMap<String, (String, u64, String)>,
     tokens: Vec<String>,
     next_id: u32,
+    /// key -> whose session shared it: another account's /share/remove finds nothing
+    owner: HashMap<String, String>,
     /// view-once links already opened (the server answers `viewed: true` for them)
     viewed: Vec<String>,
 }
@@ -38,6 +40,7 @@ struct Mock {
 }
 
 const TOKEN: &str = "tok_mock_session";
+const DEVICE_TOKEN: &str = "tok_mock_device";
 /// test addresses are built at run time (the public repo's leak check refuses any e-mail address in a file)
 fn mail(user: &str) -> String {
     format!("{user}{}", "@example.com")
@@ -98,8 +101,8 @@ fn handle(st: &Mutex<Server>, base: &str, m: &str, path: &str, auth: &str, body:
         }
         ("POST", "/auth/device") => {
             if j["device"].as_str().is_some_and(|k| k.len() == 64) {
-                s.tokens.push(TOKEN.into());
-                (200, json!({"token": TOKEN, "device": true}).to_string())
+                s.tokens.push(DEVICE_TOKEN.into());
+                (200, json!({"token": DEVICE_TOKEN, "device": true}).to_string())
             } else {
                 (400, json!({"error": "Bad device key"}).to_string())
             }
@@ -126,6 +129,7 @@ fn handle(st: &Mutex<Server>, base: &str, m: &str, path: &str, auth: &str, body:
             if !s.objects.contains_key(&key) {
                 return (404, json!({"error": "This clip isn't in Echo Cloud yet - upload it first"}).to_string());
             }
+            s.owner.insert(key.clone(), auth.to_string());
             let days = j["days"].as_u64().unwrap_or(0);
             let id = match s.shares.iter().find(|(_, v)| v.0 == key).map(|(k, _)| k.clone()) {
                 Some(id) => id,
@@ -156,6 +160,9 @@ fn handle(st: &Mutex<Server>, base: &str, m: &str, path: &str, auth: &str, body:
                 return need(false, Value::Null);
             }
             let key = j["path"].as_str().unwrap_or("").to_string();
+            if s.owner.get(&key).is_some_and(|o| o != auth) {
+                return (200, json!({"ok": true, "removed": 0}).to_string());
+            }
             let before = s.shares.len();
             s.shares.retain(|_, v| v.0 != key);
             let removed = before - s.shares.len();
@@ -201,7 +208,7 @@ fn not_signed_in_uses_a_device_key() {
     run(&net::Net, &m.base, &st, job("cap1", b"png"), 30).unwrap();
     let (key, token) = st.device();
     assert_eq!(key.len(), 64);
-    assert_eq!(token, TOKEN);
+    assert_eq!(token, DEVICE_TOKEN);
     run(&net::Net, &m.base, &st, job("cap2", b"png"), 30).unwrap();
     assert_eq!(st.device().0, key);
     let log = m.st.lock().unwrap().log.clone();
@@ -405,4 +412,42 @@ fn backup_needs_the_new_server_and_round_trips() {
     }
     api.delete(std::slice::from_ref(&path)).unwrap();
     assert!(m.st.lock().unwrap().objects.is_empty());
+}
+
+/// 23 Dec 2026: a link made without an account, stopped after signing in. The account was asked, which has no such link:
+/// Lasso said "the link is dead" and forgot it, and the picture stayed online for up to a year.
+#[test]
+fn stop_sharing_reaches_whoever_made_the_link() {
+    let m = mock(true);
+    let d = scratch("whose-link");
+    let st = Store::at(&d);
+    let now = 1_800_000_000;
+    let alive = |id: &str| m.st.lock().unwrap().shares.contains_key(id);
+    let (a, _) = run(&net::Net, &m.base, &st, job("before", b"\x89PNG"), 30).unwrap();
+    let (old, _) = run(&net::Net, &m.base, &st, job("old", b"\x89PNG"), 30).unwrap();
+    st.put(super::store::Shared { by: String::new(), ..old.clone() }, now).unwrap(); // from a Lasso that didn't keep it
+    sign_in_finish_with(&net::Net, &m.base, &st, &mail("me"), "123456").unwrap();
+    // a new picture and a new expiry keep the one link
+    let (again, updated) = run(&net::Net, &m.base, &st, job("before", b"\x89PNG new"), 30).unwrap();
+    assert_eq!((again.id.as_str(), updated), (a.id.as_str(), true));
+    assert_eq!(expiry_with(&net::Net, &m.base, &st, "before", 7, now).unwrap().id, a.id);
+    stop_with(&net::Net, &m.base, &st, "before", now).unwrap();
+    assert!(!alive(&a.id));
+    stop_with(&net::Net, &m.base, &st, "old", now).unwrap();
+    assert!(!alive(&old.id));
+
+    // the other way round: made signed in, stopped signed out = not stopped, and it says so and stays listed
+    let (b, _) = run(&net::Net, &m.base, &st, job("mine", b"\x89PNG"), 30).unwrap();
+    st.clear_account();
+    assert!(stop_with(&net::Net, &m.base, &st, "mine", now).is_err());
+    assert!(alive(&b.id) && st.get("mine", now).is_some());
+    sign_in_finish_with(&net::Net, &m.base, &st, &mail("me"), "123456").unwrap();
+    stop_with(&net::Net, &m.base, &st, "mine", now).unwrap();
+    assert!(!alive(&b.id));
+    // gone on the server already (it ran out there): its own account says so, and it leaves the list
+    let (c, _) = run(&net::Net, &m.base, &st, job("gone", b"\x89PNG"), 30).unwrap();
+    m.st.lock().unwrap().shares.remove(&c.id);
+    stop_with(&net::Net, &m.base, &st, "gone", now).unwrap();
+    assert!(st.get("gone", now).is_none());
+    let _ = std::fs::remove_dir_all(&d);
 }

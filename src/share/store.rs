@@ -36,6 +36,9 @@ pub struct Shared {
     pub w: u32,
     #[serde(default)]
     pub h: u32,
+    /// who made it: "device" (without an account) or a mark of the account (share.rs `mark`); "" = from before 23 Dec 2026
+    #[serde(default)]
+    pub by: String,
 }
 
 pub struct Store {

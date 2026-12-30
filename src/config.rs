@@ -85,6 +85,11 @@ pub struct Config {
     pub v: BTreeMap<String, String>,
 }
 
+/// any line of a settings file in there
+fn has_settings(s: &str) -> bool {
+    s.lines().any(|l| l.trim().split_once('=').is_some_and(|(k, _)| DEFAULTS.iter().any(|d| d.0 == k.trim())))
+}
+
 impl Config {
     pub fn path() -> std::path::PathBuf {
         crate::paths::config_dir().join("config.ini")
@@ -95,7 +100,8 @@ impl Config {
         for (k, v) in DEFAULTS {
             c.v.insert(k.to_string(), v.to_string());
         }
-        if let Ok(s) = std::fs::read_to_string(Self::path()) {
+        // an empty file or one full of zeros (the power went while it was written) is no settings file either
+        if let Some(s) = std::fs::read_to_string(Self::path()).ok().filter(|s| has_settings(s)) {
             c.merge_text(&s);
         } else {
             // no settings but captures from before (the uninstaller takes the settings and leaves the library): the limits
@@ -130,7 +136,9 @@ impl Config {
     pub fn save(&self) {
         let p = Self::path();
         let tmp = p.with_extension("ini.tmp");
-        if std::fs::write(&tmp, self.text()).is_ok() {
+        // on the disk before it takes the old one's place
+        let written = std::fs::File::create(&tmp).and_then(|mut f| std::io::Write::write_all(&mut f, self.text().as_bytes()).and_then(|_| f.sync_all()));
+        if written.is_ok() {
             let _ = std::fs::rename(&tmp, &p);
         }
     }
@@ -197,4 +205,16 @@ impl Config {
 
 pub fn color(h: u32) -> slint::Color {
     slint::Color::from_rgb_u8((h >> 16) as u8, (h >> 8) as u8, h as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn an_empty_or_zeroed_file_is_no_settings_file() {
+        assert!(super::has_settings("# Lasso\nkeep_count = 9000\n"));
+        assert!(super::has_settings("\u{feff}\nkeep_days=0"));
+        for bad in ["", "\n\n", "\0\0\0\0", "# only a comment\n"] {
+            assert!(!super::has_settings(bad), "{bad:?}");
+        }
+    }
 }

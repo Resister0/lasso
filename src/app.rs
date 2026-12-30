@@ -212,6 +212,18 @@ struct Part {
     h: f32,
 }
 
+/// The parts whose monitor has another number now go to a free one of the same size. outs = number, width, height
+fn replug(parts: &mut [Part], outs: &[(u32, f32, f32)]) {
+    for i in 0..parts.len() {
+        if outs.iter().any(|o| o.0 == parts[i].key) {
+            continue;
+        }
+        if let Some(o) = outs.iter().find(|o| (o.1, o.2) == (parts[i].w, parts[i].h) && parts.iter().all(|p| p.key != o.0)) {
+            parts[i].key = o.0;
+        }
+    }
+}
+
 /// What one capture is: library id + where it came from (for "replace the saved file")
 #[derive(Clone, Default)]
 struct Sess {
@@ -443,7 +455,9 @@ impl App {
         }
         self.outs.retain(|o| infos.iter().any(|i| i.key == o.info.key && i.pw == o.info.pw && i.ph == o.info.ph));
         for info in infos {
-            if self.outs.iter().any(|o| o.info.key == info.key) {
+            if let Some(o) = self.outs.iter_mut().find(|o| o.info.key == info.key) {
+                // moved or scaled in the system's settings: its old place stayed until a restart
+                o.info = info;
                 continue;
             }
             match self.make_overlay(&info) {
@@ -858,6 +872,14 @@ impl App {
         }
     }
 
+    /// Quit with a picture open: what was drawn on it goes to the library like after Esc
+    pub fn keep_open_picture(&mut self) {
+        if self.showing {
+            self.settle_all();
+            self.store_async(false);
+        }
+    }
+
     fn close_keep(&mut self) {
         self.settle_all();
         self.remember_box();
@@ -924,6 +946,12 @@ impl App {
         }
         if self.has_restore().is_some() {
             self.prepare();
+            // a monitor that was off or unplugged comes back under a new number: nothing was shown, and every capture key
+            // was dead because Lasso thought it was
+            let outs: Vec<(u32, f32, f32)> = self.outs.iter().map(|o| (o.info.key, o.info.pw as f32, o.info.ph as f32)).collect();
+            replug(&mut self.parts, &outs);
+        }
+        if self.has_restore().is_some() && self.parts.iter().any(|p| self.outs.iter().any(|o| o.info.key == p.key)) {
             self.settle_all();
             if let Some(e) = self.ed.as_ref() {
                 let img = rgba_image(&e.doc.base);
@@ -1540,6 +1568,9 @@ impl App {
                         crate::echo_link::mirror(echo, &id3, &path);
                     }
                     crate::log::line("save", &format!("save as: {:?}", r.as_ref().map(|_| "ok")));
+                    if let Err(e) = r {
+                        crate::notify("Lasso", &format!("Not saved: {e}"));
+                    }
                 });
                 note = "Save as...".into();
             }
@@ -1571,6 +1602,8 @@ impl App {
         self.last_out = Some((id.clone(), saved.clone(), std::time::Instant::now()));
         if !note.is_empty() && self.cfg.on("thumb_after_full") {
             self.show_thumb(&pic, &id, &note, saved);
+        } else if note.starts_with("Not saved") {
+            crate::notify("Lasso", &note);
         }
     }
 
@@ -1580,7 +1613,8 @@ impl App {
         if let Some(s) = &self.sess {
             let src = std::path::Path::new(&s.source);
             let same_kind = src.extension().map(|e| e.to_string_lossy().to_lowercase()).map(|e| e == ext || (e == "jpeg" && ext == "jpg")).unwrap_or(false);
-            if !s.source.is_empty() && !self.cfg.on("edits_as_copy") && same_kind {
+            // without a library nothing keeps the untouched picture: replacing it would lose it
+            if !s.source.is_empty() && !self.cfg.on("edits_as_copy") && self.cfg.get("library_keep") != "none" && same_kind {
                 return src.to_path_buf();
             }
         }
@@ -2036,6 +2070,9 @@ impl App {
 
     fn open_editor(&mut self, ed: Editor, sess: Sess) {
         if self.showing {
+            // what was drawn on the picture that's open now (a second one from the Library on the other monitor)
+            self.settle_all();
+            self.store_async(false);
             self.hide_all();
         }
         self.hide_popups();
@@ -2505,11 +2542,12 @@ impl App {
     }
 
     /// The "Delete the last capture" key (21 Nov 2026, so a screenshot can go without reaching for the mouse):
-    /// the editor open = throw it away (like Shift+Esc); else the capture in the corner thumbnail, or the last one
-    /// finished in the past 2 minutes. Older ones only in the Library, so a stray key press can't eat an old picture.
+    /// the capture in the corner thumbnail, or the last one finished in the past 2 minutes. Older ones only in the Library, so a stray
+    /// key press can't eat an old picture. An open capture isn't touched (30 Dec 2026): the key threw it away, and with Ctrl+Space set,
+    /// a slip next to Ctrl+C lost the picture before it was copied. Esc and Shift+Esc close that one.
     pub fn delete_last(&mut self) {
         if self.showing {
-            self.discard();
+            crate::log::line("capture", "delete key: a capture is open, left alone");
             return;
         }
         // the key is quiet when it works (21 Nov 2026: the user set it up for quick access - no "Moved to the trash")
@@ -3313,6 +3351,23 @@ fn stitch(infos: &[OutInfo], shots: Vec<(u32, Pic)>) -> Pic {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_replugged_monitor_gets_its_part_back() {
+        let part = |key, x, w, h| super::Part { key, x, y: 0.0, w, h };
+        let keys = |v: &[super::Part]| v.iter().map(|p| p.key).collect::<Vec<_>>();
+        let mut two = [part(50, 0.0, 2560.0, 1440.0), part(51, 2560.0, 1920.0, 1080.0)];
+        super::replug(&mut two, &[(50, 2560.0, 1440.0), (77, 1920.0, 1080.0)]);
+        assert_eq!(keys(&two), [50, 77]);
+        // two of the same size, both new: each gets its own
+        let mut same = [part(1, 0.0, 1920.0, 1080.0), part(2, 1920.0, 1920.0, 1080.0)];
+        super::replug(&mut same, &[(8, 1920.0, 1080.0), (9, 1920.0, 1080.0)]);
+        assert_eq!(keys(&same), [8, 9]);
+        // nothing of that size: it stays as it was, Restore opens the newest from the library instead
+        let mut gone = [part(1, 0.0, 2560.0, 1440.0)];
+        super::replug(&mut gone, &[(8, 1920.0, 1080.0)]);
+        assert_eq!(keys(&gone), [1]);
+    }
+
     #[test]
     fn flyout_rows_fill_the_width() {
         let (r, h) = super::flyout_rows(&[(1600, 900), (800, 600), (600, 900), (1920, 1080), (300, 300)], 356.0, 96.0, 6.0);

@@ -657,7 +657,10 @@ fn daemon(first: Option<String>) {
     if let Err(e) = slint::run_event_loop_until_quit() {
         log::line("app", &format!("event loop: {e}"));
     }
-    with_app(|a| a.close_windows());
+    with_app(|a| {
+        a.keep_open_picture();
+        a.close_windows();
+    });
     // a capture closed just before Quit: its writes finish first (review D4)
     if !library::drain(std::time::Duration::from_secs(5)) {
         log::line("app", "quit: some library writes didn't finish in 5 s");

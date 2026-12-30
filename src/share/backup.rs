@@ -74,6 +74,25 @@ fn save(d: &str, m: &HashMap<String, String>) {
     }
 }
 
+/// The Echo Cloud list belongs to one account: after signing in with another one it said "Everything is backed up" about
+/// pictures that account never got. A list from before 23 Dec 2026 has no owner and counts as this account's, so nobody
+/// uploads everything again.
+fn list_of_account(email: &str) {
+    let p = crate::paths::config_dir().join("backup-account.txt");
+    let now = super::mark(email);
+    let old = std::fs::read_to_string(&p).unwrap_or_default();
+    if other_account(&old, &now) {
+        crate::log::line("backup", "another Echo Cloud account: its backup starts from nothing");
+        save("ec", &HashMap::new());
+    }
+    if old.trim() != now {
+        let _ = std::fs::write(&p, now);
+    }
+}
+fn other_account(old: &str, now: &str) -> bool {
+    !old.trim().is_empty() && old.trim() != now
+}
+
 /// How many pictures are in Echo Cloud's backup now
 pub fn count() -> usize {
     load("ec").len()
@@ -201,7 +220,12 @@ fn round() {
         match account_api(&http, &cfg) {
             Err(_) => set_status("ec", "Paused: sign in to Echo Cloud first (Share links > Sign in)"),
             Ok(api) => match api.backup_ready() {
-                Ok(()) => dests.push(Dest { to: To::Ec(api), key: "ec".into(), done: load("ec"), alive: true, sent: 0 }),
+                Ok(()) => {
+                    if let Some(a) = Store::app().account() {
+                        list_of_account(&a.email);
+                    }
+                    dests.push(Dest { to: To::Ec(api), key: "ec".into(), done: load("ec"), alive: true, sent: 0 });
+                }
                 Err(Fail::NotReady) => set_status("ec", "Waiting for the Sonela server update (it doesn't take backups yet)"),
                 Err(e) => set_status("ec", &format!("Paused: {}", e.text())),
             },
@@ -368,6 +392,14 @@ pub fn delete_all(cfg: &Config) -> Result<usize, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_backup_list_belongs_to_one_account() {
+        let (a, b) = (crate::share::mark("a"), crate::share::mark("b"));
+        assert!(super::other_account(&a, &b));
+        assert!(!super::other_account(&a, &a));
+        assert!(!super::other_account("", &a), "a list from before keeps counting");
+    }
+
     #[test]
     fn parts_are_safe() {
         assert_eq!(super::part("Counter-Strike 2"), "Counter-Strike 2");

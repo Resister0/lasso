@@ -32,7 +32,7 @@ env:
   LASSO_GDRIVE_SECRET: ${{ secrets.LASSO_GDRIVE_SECRET }}
 jobs:
   windows:
-    if: github.repository == 'Resister0/lasso'
+    if: (github.repository == 'Resister0/lasso' || github.repository == 'sonela-app/lasso')
     runs-on: windows-latest
     env:
       # only WHETHER signing is set up - the secrets themselves go to the signing steps alone, never into the job
@@ -154,7 +154,7 @@ jobs:
           if-no-files-found: warn
 
   linux:
-    if: github.repository == 'Resister0/lasso'
+    if: (github.repository == 'Resister0/lasso' || github.repository == 'sonela-app/lasso')
     # Ubuntu 22.04 = older system libraries, so the build also runs on newer distros (Fedora / Nobara, Arch, Ubuntu 24...)
     runs-on: ubuntu-22.04
     env:
@@ -278,16 +278,86 @@ jobs:
             Lasso-x86_64.AppImage.zsync
           if-no-files-found: warn
 
+  # The finished files are checked before anybody gets them (23 Dec 2026, the same as Echo's): a release can be green
+  # while the signing failed, and an unsigned update is one nobody's Lasso installs.
+  smoke-windows:
+    needs: [windows]
+    if: (github.repository == 'Resister0/lasso' || github.repository == 'sonela-app/lasso')
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows
+          path: out
+      - name: Signed (Authenticode) - the installer and the portable copy
+        shell: pwsh
+        run: |
+          Expand-Archive out/Lasso-Windows.zip -DestinationPath out/portable
+          $bad = 0
+          foreach ($f in @("out/Lasso-Setup.exe", "out/portable/Lasso/lasso.exe")) {
+            $s = Get-AuthenticodeSignature $f
+            Write-Host "$f : $($s.Status)"
+            if ($s.Status -ne "Valid") { Write-Host "::error::$f is not validly signed ($($s.Status))"; $bad = 1 }
+          }
+          exit $bad
+      - name: The update signatures (.sig) match
+        shell: bash
+        env:
+          UPDATE_PUBKEY: ${{ vars.LASSO_UPDATE_PUBKEY }}
+        run: |
+          choco install minisign -y --no-progress >/dev/null 2>&1 || true
+          bash ci/check-sig.sh out/Lasso-Setup.exe
+          bash ci/check-sig.sh out/Lasso-Windows.zip
+
+  smoke-linux:
+    needs: [linux]
+    if: (github.repository == 'Resister0/lasso' || github.repository == 'sonela-app/lasso')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: linux
+          path: out
+      - name: The update signature (.sig) matches the AppImage
+        env:
+          UPDATE_PUBKEY: ${{ vars.LASSO_UPDATE_PUBKEY }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq minisign >/dev/null 2>&1 || true
+          bash ci/check-sig.sh out/Lasso-x86_64.AppImage
+      - name: The AppImage starts (no real screen, a scratch home)
+        # only a warning until it was seen to work on this machine; then "warning" below becomes "error" with an exit 1
+        run: |
+          sudo apt-get install -y -qq xvfb xauth dbus-x11 libegl1 libgl1 libxkbcommon-x11-0 libfontconfig1 libxcursor1 libxi6 libxrandr2 >/dev/null || true
+          chmod +x out/Lasso-x86_64.AppImage
+          H=$(mktemp -d); mkdir -m 700 "$H/run"
+          set +e
+          HOME=$H XDG_CONFIG_HOME=$H/.config XDG_DATA_HOME=$H/.local/share XDG_CACHE_HOME=$H/.cache XDG_RUNTIME_DIR=$H/run \
+            LASSO_HOME=$H/lasso APPIMAGE_EXTRACT_AND_RUN=1 \
+            timeout 20 xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- out/Lasso-x86_64.AppImage > $H/out.txt 2>&1
+          rc=$?
+          set -e
+          # 124 = still running after 20 s (timeout stopped it) = it started; 0 = it quit cleanly
+          echo "exit code $rc"; tail -n 30 $H/out.txt
+          if [ "$rc" != 124 ] && [ "$rc" != 0 ]; then echo "::warning::the AppImage stopped by itself (exit $rc)"; fi
+
   release:
-    # publishes whatever built (one OS failing doesn't block the other)
-    needs: [windows, linux]
-    if: always() && (needs.windows.result == 'success' || needs.linux.result == 'success')
+    # publishes whatever built AND passed its check (one OS failing doesn't block the other)
+    needs: [windows, linux, smoke-windows, smoke-linux]
+    if: always() && ((needs.windows.result == 'success' && needs.smoke-windows.result == 'success') || (needs.linux.result == 'success' && needs.smoke-linux.result == 'success'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: out
+      - name: Leave out an OS whose check failed
+        run: |
+          if [ "${{ needs.smoke-windows.result }}" != "success" ]; then echo "::warning::no Windows files in this release (check: ${{ needs.smoke-windows.result }})"; rm -rf out/windows; fi
+          if [ "${{ needs.smoke-linux.result }}" != "success" ]; then echo "::warning::no Linux files in this release (check: ${{ needs.smoke-linux.result }})"; rm -rf out/linux; fi
       - name: Publish as the channel's release ("latest" = stable, "beta", "dev")
         env:
           GH_TOKEN: ${{ github.token }}
