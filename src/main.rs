@@ -9,25 +9,41 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
+mod band;
+mod boxblur;
 mod clipboard;
 mod config;
+mod quitafter;
 mod dialogs;
 mod echo_link;
 mod editor;
 mod export;
+mod clouds;
+mod colour;
+mod gamepics;
+mod glide;
 mod ipc;
 mod keys;
 mod library;
 mod log;
+mod marks;
+mod mycolours;
+mod freeform;
 mod ocr;
 mod paths;
 mod ping;
+mod qr;
 mod shapes;
 mod scroll;
 mod share;
 mod sound;
 mod theme;
+mod tidy;
+mod translate;
 mod update;
+mod updswap;
+mod uiscale;
+mod undo;
 mod util;
 mod windows_ui;
 mod winkeys;
@@ -104,7 +120,7 @@ pub fn notify(title: &str, body: &str) {
         std::thread::spawn(move || {
             if let Ok(c) = dbus::blocking::Connection::new_session() {
                 let p = c.with_proxy("org.freedesktop.Notifications", "/org/freedesktop/Notifications", std::time::Duration::from_secs(2));
-                // short + transient (21 Nov 2026: "make the notifications last less time"): gone after 2.5 s and not
+                // short + transient (21 Nov 2026: notifications stayed too long): gone after 2.5 s and not
                 // kept in the notification history
                 let mut hints: dbus::arg::PropMap = Default::default();
                 hints.insert("transient".into(), dbus::arg::Variant(Box::new(true)));
@@ -359,6 +375,8 @@ fn handle(cmd: &str) {
     log::line("cmd", cmd.split(':').next().unwrap_or(""));
     let (c, arg) = cmd.split_once(':').unwrap_or((cmd, ""));
     with_app(|a| match c {
+        // left-click on the tray icon (26 Nov 2026): the flyout with the latest captures
+        "flyout" => a.toggle_flyout(),
         "region" => a.capture(Mode::Area, true),
         "window" => a.capture(Mode::Window, true),
         "screen" => a.capture(Mode::Screen, true),
@@ -386,14 +404,18 @@ fn handle(cmd: &str) {
         "share-file" => a.share_file(arg),
         "copy-files" => clipboard::set_files(&arg.split('|').filter(|s| !s.is_empty()).collect::<Vec<_>>()),
         "reload" => a.reload_config(),
-        // the tray's "Update to Lasso X": Settings > About installs it
+        // the tray's "Update to Lasso X": Settings > Updates installs it
         "update" => update::open_settings_and_install(|| a.open_window_page("--settings-window", 5)),
+        // a new version after its update: back where the click was
+        "updates" => a.open_window_page("--settings-window", 5),
         // the Settings window checked: show / drop the tray item now
         "update-known" => set_tray_update(update::tray_label()),
         "quit" => {
             let _ = slint::quit_event_loop();
         }
         "forget" => a.forget(arg),
+        // the Library's Ctrl+Z put a deleted capture back
+        "unforget" if !arg.is_empty() && !arg.contains('/') && !arg.contains("..") => library::unforget(arg),
         "test-shot" if test_mode() => test_shot(arg),
         "test-state" if test_mode() => test_state(a, arg),
         "test-action" if test_mode() => {
@@ -436,7 +458,7 @@ fn test_state(a: &mut App, path: &str) {
     let showing = a.showing();
     let s = match a.test_editor() {
         Some(e) => format!(
-            "showing={}\nphase={:?}\nmode={:?}\ntool={}\nbox={:?}\nshapes={}\nkinds={}\nsel={:?}\ntyping={}\nkeys_sheet={}\nundo={}\nview={:.2},{:.0},{:.0}\n",
+            "showing={}\nphase={:?}\nmode={:?}\ntool={}\nbox={:?}\nshapes={}\nkinds={}\nsel={:?}\ntyping={}\nkeys_sheet={}\nundo={}\nview={:.2},{:.0},{:.0}\ncolours={}\nnow={} {}\n",
             showing,
             e.phase,
             e.mode,
@@ -451,6 +473,9 @@ fn test_state(a: &mut App, path: &str) {
             e.view.s,
             e.view.ox,
             e.view.oy,
+            e.doc.shapes.iter().map(|s| mycolours::hex([s.color[0], s.color[1], s.color[2]])).collect::<Vec<_>>().join(","),
+            mycolours::hex([e.styles[&e.tool].color[0], e.styles[&e.tool].color[1], e.styles[&e.tool].color[2]]),
+            e.styles[&e.tool].size,
         ),
         None => format!("showing={showing}\nno editor\n"),
     };
@@ -562,6 +587,9 @@ fn daemon(first: Option<String>) {
                     wl::Input::Closed { win } => {
                         with_app(|a| a.surface_closed(win));
                     }
+                    wl::Input::Frame => {
+                        with_app(|a| a.frame());
+                    }
                     wl::Input::DragDone { dropped } => {
                         with_app(|a| a.thumb_drag_done(dropped));
                     }
@@ -575,6 +603,7 @@ fn daemon(first: Option<String>) {
     let app = App::new(cfg);
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
     app.borrow_mut().prepare();
+    share::backup::start();
     let served = ipc::serve(|cmd| {
         let _ = slint::invoke_from_event_loop(move || handle(&cmd));
     });
@@ -616,6 +645,7 @@ fn daemon(first: Option<String>) {
         let c = &app.borrow().cfg;
         library::prune(c.num("keep_count").max(1) as usize, c.num("keep_days"));
     }
+    crate::echo_link::relink_old();
     let had_cmd = first.is_some();
     if let Some(c) = first {
         let _ = slint::invoke_from_event_loop(move || handle(&c));
@@ -630,7 +660,10 @@ fn daemon(first: Option<String>) {
     if let Err(e) = slint::run_event_loop_until_quit() {
         log::line("app", &format!("event loop: {e}"));
     }
-    with_app(|a| a.close_windows());
+    with_app(|a| {
+        a.keep_open_picture();
+        a.close_windows();
+    });
     // a capture closed just before Quit: its writes finish first (review D4)
     if !library::drain(std::time::Duration::from_secs(5)) {
         log::line("app", "quit: some library writes didn't finish in 5 s");
@@ -647,7 +680,7 @@ fn daemon(first: Option<String>) {
 
 fn usage() {
     println!(
-        "Sonela Lasso {}\n\nlasso              start (tray icon)\nlasso --region     capture an area\nlasso --window     capture a window\nlasso --screen     capture a whole screen, with every tool\nlasso --full       full screenshot, no editing (copied + saved)\nlasso --repeat     the last box again\nlasso --restore    bring back the last capture\nlasso --library    the library\nlasso --settings   settings\nlasso --open FILE  mark up a picture\nlasso --quit       quit the running Lasso",
+        "Sonela Lasso {}\n\nlasso              start (tray icon)\nlasso --region     capture an area\nlasso --window     capture a window\nlasso --screen     capture a whole screen, with every tool\nlasso --full       full screenshot, no editing (copied + saved)\nlasso --repeat     the last box again\nlasso --restore    bring back the last capture\nlasso --library    the library\nlasso --cmd flyout the tray flyout (latest captures)\nlasso --settings   settings\nlasso --open FILE  mark up a picture\nlasso --quit       quit the running Lasso",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -657,6 +690,8 @@ fn main() {
     let a0 = args.first().map(|s| s.as_str()).unwrap_or("");
     match a0 {
         "--help" | "-h" => return usage(),
+        // an update asks whether the new version starts on this PC (updswap.rs)
+        "--selftest" => return,
         "--version" | "-V" => return println!("Lasso {}", env!("CARGO_PKG_VERSION")),
         "--settings-window" => return windows_ui::window_main(0),
         "--library-window" => return windows_ui::window_main(1),
@@ -685,8 +720,13 @@ fn main() {
     // the running Lasso may take the focus when this start came from another program (Windows)
     #[cfg(windows)]
     win::allow_foreground();
-    // a new AppImage started by an update: the old Lasso quits first
+    #[cfg(windows)]
+    update::mend();
+    // a new version started by an update: the old Lasso quits first
     update::wait_for_old();
+    // the user's PC: the release and a hand build ("Lasso (dev)") - starting one replaces the other
+    #[cfg(target_os = "linux")]
+    desktop::take_over_other_copy();
     // already running: just tell it
     if let Ok(r) = ipc::send(cmd.as_deref().unwrap_or("ping")) {
         if r == "ok" {

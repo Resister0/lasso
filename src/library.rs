@@ -44,6 +44,9 @@ pub struct State {
     /// the undo steps (box + shapes, oldest first): Ctrl+Z still works after the picture is opened again (22 Nov 2026)
     #[serde(default)]
     pub history: Vec<(Option<R>, Vec<Shape>)>,
+    /// Free shape: the outline relative to the box (freeform.rs); none = the whole box
+    #[serde(default)]
+    pub outline: Option<Vec<(f32, f32)>>,
 }
 
 pub struct Item {
@@ -92,7 +95,10 @@ pub fn store(id: &str, base: &Pic, base_dirty: bool, st: &State, images: &HashMa
         let _ = std::fs::write(d.join(THUMB_MARK), b"");
     }
     let json = serde_json::to_string_pretty(&st).map_err(|e| e.to_string())?;
-    crate::export::write_new(&d.join("state.json"), json.as_bytes())
+    crate::export::write_new(&d.join("state.json"), json.as_bytes())?;
+    // Echo Cloud backup (when it's on): look again soon
+    crate::share::backup::kick();
+    Ok(())
 }
 
 // --- one store worker: writes of all captures in order, never two at once; a cancelled capture is never written again
@@ -137,9 +143,20 @@ pub fn queue(id: &str, f: impl FnOnce(&str) + Send + 'static) {
 /// Esc with nothing picked: this capture's folder goes (after its pending writes), and nothing writes it again
 pub fn cancel(id: &str) {
     let d = dir(id);
+    let id2 = id.to_string();
     cancel_with(id, move || {
-        let _ = std::fs::remove_dir_all(d);
+        // still cancelled when its turn comes: the Library's Ctrl+Z may have put the capture back meanwhile
+        if cancelled().lock().map(|c| c.contains(&id2)).unwrap_or(true) {
+            let _ = std::fs::remove_dir_all(d);
+        }
     });
+}
+
+/// The Library put a deleted capture back (Ctrl+Z): it may be written and restored again
+pub fn unforget(id: &str) {
+    if let Ok(mut c) = cancelled().lock() {
+        c.remove(id);
+    }
 }
 
 /// Quit: waits (up to `max`) until every queued write is done - a capture closed just before Quit is kept.
@@ -196,8 +213,26 @@ fn cancel_with(id: &str, remove: impl FnOnce() + Send + 'static) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_library_without_settings_keeps_what_it_has() {
+        assert_eq!(super::limits_for((0, 0)), (500, 90));
+        assert_eq!(super::limits_for((40, 60)), (500, 90));
+        assert_eq!(super::limits_for((700, 200)), (2000, 365));
+        assert_eq!(super::limits_for((2500, 500)), (2500, 530));
+    }
+
+    #[test]
+    fn next_picture_newest_first() {
+        let names: Vec<String> = ["20261204-1200-0001", "20261203-0900-0002", "20261201-0800-0003"].map(String::from).to_vec();
+        assert_eq!(super::step_in(&names, "20261203-0900-0002", 1).as_deref(), Some("20261201-0800-0003"));
+        assert_eq!(super::step_in(&names, "20261203-0900-0002", -1).as_deref(), Some("20261204-1200-0001"));
+        assert_eq!(super::step_in(&names, "20261204-1200-0001", -1), None);
+        assert_eq!(super::step_in(&names, "20261201-0800-0003", 1), None);
+        assert_eq!(super::step_in(&names, "gone", 1), None);
+    }
+
+    #[test]
     fn a_cancelled_capture_is_never_written_again() {
-        // B4: store -> Esc (cancel) -> a late store of the same capture must not bring it back
+        // store -> Esc (cancel) -> a late store of the same capture must not bring it back
         use std::sync::{Arc, Mutex};
         let log: Arc<Mutex<Vec<String>>> = Default::default();
         let id = "test-cancel-0001";
@@ -296,6 +331,43 @@ pub fn load(id: &str) -> Result<(Pic, State, HashMap<String, Arc<Pic>>), String>
     Ok((base, st, imgs))
 }
 
+/// The newest `n` captures that have a thumbnail, newest first (the tray flyout). Only those folders are read - folder
+/// names start with the date and time, so no full pass over the Library is needed.
+pub fn recent(n: usize) -> Vec<Item> {
+    let Ok(rd) = std::fs::read_dir(crate::paths::library_dir()) else { return vec![] };
+    let mut names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    names.sort_unstable_by(|a, b| b.cmp(a));
+    let mut out = vec![];
+    for id in names {
+        if out.len() >= n {
+            break;
+        }
+        let d = dir(&id);
+        let thumb = d.join("thumb.png");
+        if !thumb.is_file() {
+            continue;
+        }
+        let Some(st) = load_state(&id) else { continue };
+        out.push(Item { id, path: d.join("screen.png"), thumb, created: st.created, shared: !st.link.is_empty(), editable: true, app: st.app, text: st.text });
+    }
+    out.sort_by(|a, b| b.created.cmp(&a.created));
+    out
+}
+
+/// The capture next to `id` in the Library's order (newest first): step 1 = the older one, -1 = the newer one.
+/// Only captures with a thumbnail, like the Library shows them; folder names start with the date and time.
+pub fn neighbour(id: &str, step: i32) -> Option<String> {
+    let rd = std::fs::read_dir(crate::paths::library_dir()).ok()?;
+    let mut names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n == id || dir(n).join("thumb.png").is_file()).collect();
+    names.sort_unstable_by(|a, b| b.cmp(a));
+    step_in(&names, id, step)
+}
+
+fn step_in(names: &[String], id: &str, step: i32) -> Option<String> {
+    let j = names.iter().position(|n| n == id)? as i64 + step as i64;
+    usize::try_from(j).ok().and_then(|j| names.get(j)).cloned()
+}
+
 /// Newest first: library captures + pictures in the save folder that aren't from a capture.
 pub fn list(save_dir: &Path) -> Vec<Item> {
     let mut out = vec![];
@@ -332,6 +404,13 @@ pub fn list(save_dir: &Path) -> Vec<Item> {
             out.push(Item { id: String::new(), thumb: p.clone(), path: p, created, shared: false, editable: false, app: String::new(), text: String::new() });
         }
     }
+    // game screenshots (Settings > Library > Game screenshots): shown, never copied
+    let have: std::collections::HashSet<PathBuf> = out.iter().filter(|i| i.id.is_empty()).map(|i| i.path.clone()).collect();
+    for f in crate::gamepics::all(&crate::config::Config::load()) {
+        if !have.contains(&f.path) && !saved.contains(&f.path) {
+            out.push(Item { id: String::new(), path: f.path, thumb: f.thumb, created: f.created, shared: false, editable: false, app: f.app, text: String::new() });
+        }
+    }
     out.sort_by(|a, b| b.created.cmp(&a.created));
     out
 }
@@ -346,6 +425,20 @@ pub fn prune_after_new(keep: usize, days: i64) {
     if n > keep.max(1) || (days > 0 && day_old) {
         prune(keep, days);
     }
+}
+
+/// How much is in the library: how many captures, and the oldest one's age in days
+pub fn reach() -> (usize, i64) {
+    let now = crate::util::unix_now();
+    let Ok(rd) = std::fs::read_dir(crate::paths::library_dir()) else { return (0, 0) };
+    rd.flatten()
+        .filter_map(|e| load_state(&e.file_name().to_string_lossy()))
+        .fold((0, 0), |(n, age), st| (n + 1, age.max((now - st.created) / 86400)))
+}
+
+/// The limits (captures, days) for a library without settings: the usual ones, or enough for what is there already
+pub fn limits_for((n, age): (usize, i64)) -> (usize, i64) {
+    (if n < 500 { 500 } else { n.max(2000) }, if age < 90 { 90 } else { (age + 30).max(365) })
 }
 
 /// Keep the newest `keep` captures and none older than `days` (the save folder is never touched).
@@ -388,8 +481,8 @@ fn orphan(d: &Path) -> bool {
 
 /// Delete a capture: its library folder + the pictures it saved (both to the trash; a picture the user opened
 /// themselves stays). `extra_saved` = saved paths the caller knows that may not be in state.json yet (a write still
-/// queued). The caller tells the running Lasso to forget it. Ok(n) = how many things went to the trash.
-pub fn delete_capture(id: &str, extra_saved: &[String]) -> Result<usize, String> {
+/// queued). The caller tells the running Lasso to forget it. Ok = what went to the trash and where (undo.rs).
+pub fn delete_capture(id: &str, extra_saved: &[String]) -> Result<Vec<crate::undo::Trashed>, String> {
     let st = load_state(id);
     let mut saved: Vec<String> = st.as_ref().map(|s| s.saved.clone()).unwrap_or_default();
     for s in extra_saved {
@@ -398,28 +491,35 @@ pub fn delete_capture(id: &str, extra_saved: &[String]) -> Result<usize, String>
         }
     }
     let own = st.as_ref().map(|s| s.source.clone()).filter(|s| !s.is_empty() && has_original(id));
-    let mut n = 0;
+    let mut moved = vec![];
+    // its picture in Echo's Screenshots goes with it (Ctrl+Z puts it back too)
+    let echo = crate::echo_link::forget(id);
     let d = dir(id);
     if d.exists() {
-        trash(&d)?;
-        n += 1;
+        moved.push(trash_to(&d)?);
+    }
+    if let Some(t) = echo.and_then(|p| trash_to(&p).ok()) {
+        moved.push(t);
     }
     for s in saved {
         if own.as_deref() == Some(s.as_str()) {
             continue;
         }
         let p = Path::new(&s);
-        if p.exists() && trash(p).is_ok() {
-            n += 1;
+        if p.exists() {
+            if let Ok(t) = trash_to(p) {
+                moved.push(t);
+            }
         }
     }
     // after the trash (cancel removes the folder): a write still queued for it never brings it back
     cancel(id);
-    Ok(n)
+    Ok(moved)
 }
 
-/// To the trash / recycle bin - never a hard delete for the user's own pictures.
-pub fn trash(p: &Path) -> Result<(), String> {
+/// To the trash / recycle bin - never a hard delete for the user's own pictures. Returns where it went, so the
+/// Library's Ctrl+Z can put it back.
+pub fn trash_to(p: &Path) -> Result<crate::undo::Trashed, String> {
     #[cfg(target_os = "linux")]
     {
         // freedesktop trash spec: files/ + info/<name>.trashinfo
@@ -440,7 +540,8 @@ pub fn trash(p: &Path) -> Result<(), String> {
         let (y, mo, d, h, mi, s) = crate::util::local_now();
         let abs = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         let text = format!("[Trash Info]\nPath={}\nDeletionDate={y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}\n", abs.to_string_lossy());
-        std::fs::write(info.join(format!("{dn}.trashinfo")), text).map_err(|e| e.to_string())?;
+        let info_file = info.join(format!("{dn}.trashinfo"));
+        std::fs::write(&info_file, text).map_err(|e| e.to_string())?;
         if std::fs::rename(p, &dest).is_err() {
             // another disk: copy + remove
             if p.is_dir() {
@@ -449,11 +550,16 @@ pub fn trash(p: &Path) -> Result<(), String> {
             std::fs::copy(p, &dest).map_err(|e| e.to_string())?;
             std::fs::remove_file(p).map_err(|e| e.to_string())?;
         }
-        Ok(())
+        Ok(crate::undo::Trashed { from: abs, at: Some(dest), info: Some(info_file) })
     }
     #[cfg(windows)]
     {
-        crate::win::recycle(p)
+        let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        crate::win::recycle(p)?;
+        // the bin of the picture's own drive ("C:\$Recycle.Bin"); not found = moved, but Ctrl+Z can't bring it back
+        let root: PathBuf = abs.components().take(2).collect();
+        let found = crate::undo::find_in_bin(&root.join("$Recycle.Bin"), &abs.to_string_lossy());
+        Ok(crate::undo::Trashed { from: abs, at: found.as_ref().map(|f| f.0.clone()), info: found.map(|f| f.1) })
     }
 }
 
@@ -463,7 +569,11 @@ pub fn finished(id: &str) -> Result<Pic, String> {
     let (w, h) = (base.w as i32, base.h as i32);
     let b = st.boxr.map(|r| r.ir().clamp(w, h)).filter(|r| !r.is_empty()).unwrap_or(crate::shapes::IR { x: 0, y: 0, w, h });
     let doc = crate::shapes::Doc { base: Arc::new(base), shapes: st.shapes, images };
-    Ok(crate::shapes::flatten(&doc, b))
+    let mut pic = crate::shapes::flatten(&doc, b);
+    if let (Some(rel), Some(r)) = (st.outline.as_ref(), st.boxr) {
+        crate::freeform::cut(&mut pic, &crate::freeform::to_box(&crate::freeform::in_box(rel, &r), &b.f()));
+    }
+    Ok(pic)
 }
 
 /// "Back to original": the saved file gets the untouched picture again (the box without any shape)

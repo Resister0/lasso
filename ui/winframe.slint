@@ -1,4 +1,4 @@
-// The thin own title bar of Lasso's two normal windows (the user, 13 Nov 2026: "a mini version of aimdot" with a
+// The thin own title bar of Lasso's two normal windows (13 Nov 2026: a mini Aimdot with a
 // thinner title bar - 36 px instead of Echo / Aimdot's 52): logo + name, drag area, minimize / maximize / close.
 // Rust side: windows_ui.rs (native move, so Windows snap still works; double-click maximizes).
 
@@ -39,6 +39,14 @@ export component TitleBar inherits Rectangle {
             font-weight: 700;
             color: T.text;
             vertical-alignment: center;
+            // wide enough that the divider after it sits right over the left rail's edge (rail 180 px)
+            width: max(self.preferred-width + 4px, 131px);
+        }
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 1px;
+            height: 18px;
+            background: T.line;
         }
         Text {
             text: root.sub;

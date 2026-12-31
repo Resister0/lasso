@@ -22,7 +22,7 @@ pub struct Shared {
     pub id: String,
     /// where it is in the account ("Lasso/2026/11/<name>.png")
     pub path: String,
-    /// the expiry the user picked (1 / 7 / 30, 0 = never) - "Update link" keeps it
+    /// the expiry you picked (1 / 7 / 30, 0 = never) - "Update link" keeps it
     pub days: u32,
     #[serde(default)]
     pub once: bool,
@@ -36,6 +36,9 @@ pub struct Shared {
     pub w: u32,
     #[serde(default)]
     pub h: u32,
+    /// who made it: "device" (without an account) or a mark of the account (share.rs `mark`); "" = from before 23 Dec 2026
+    #[serde(default)]
+    pub by: String,
 }
 
 pub struct Store {

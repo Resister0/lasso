@@ -1,4 +1,4 @@
-// Settings - "a decent bit of customizability" (the user, 13 Nov 2026), in a mini Aimdot window.
+// Settings (13 Nov 2026), in a mini Aimdot window.
 // Every change is written to config.ini at once and the running Lasso is told to reload (windows_ui.rs).
 
 import { T, Ic, Icon, Find, Btn, Switch, Slider, Opt, Seg, NavBtn, Card, Row, Note, Kbd, ThemeGrid, ThemeCard, LogoMark } from "theme.slint";
@@ -19,6 +19,18 @@ export struct HkRow {
     kde: string,
 }
 
+// Backup places (26 Nov 2026): one row per own cloud / folder; the "Add a place" form's fields
+export struct PlaceRow {
+    id: int,
+    name: string,
+    sub: string,
+    on: bool,
+}
+export struct FormField {
+    label: string,
+    hint: string,
+    secret: bool,
+}
 export struct ToolToggle {
     id: string,
     name: string,
@@ -69,6 +81,42 @@ component PageTitle inherits VerticalLayout {
     Text { text: root.sub; font-size: 13px; color: T.muted; }
 }
 
+// one field of the "Add a place" form (label above, the box below)
+component FormBox inherits VerticalLayout {
+    in property <string> label;
+    in property <string> hint;
+    in property <bool> secret;
+    in-out property <string> text;
+    callback accepted;
+    spacing: 4px;
+    Text { text: root.label; color: T.muted; font-size: 12px; }
+    Rectangle {
+        height: 32px;
+        border-radius: T.r-btn;
+        background: T.bg;
+        border-width: 1px;
+        border-color: fin.has-focus ? T.accent : T.line;
+        if root.text == "": Text {
+            x: 10px;
+            vertical-alignment: center;
+            height: parent.height;
+            text: root.hint;
+            color: T.dim;
+            font-size: 13px;
+        }
+        fin := TextInput {
+            x: 10px;
+            width: parent.width - 20px;
+            vertical-alignment: center;
+            color: T.text;
+            font-size: 13px;
+            single-line: true;
+            input-type: root.secret ? InputType.password : InputType.text;
+            text <=> root.text;
+            accepted => { root.accepted(); }
+        }
+    }
+}
 // Chips in rows (Slint has no wrapping layout): the bar's buttons with ‹ › × (on = true), or "+ name" to add one
 component ChipFlow inherits Rectangle {
     in property <[ToolToggle]> items;
@@ -139,15 +187,18 @@ export global SS {
     // the section to scroll to (Aimdot-style page, 21 Nov 2026): capture keys hotkeys done library share appearance start about
     in-out property <string> sec;
     in-out property <string> version;
-    // Windows: no KDE / Plasma / Spectacle texts (the user, 24 Nov 2026)
+    // Windows: no KDE / Plasma / Spectacle texts (24 Nov 2026)
     in-out property <bool> win;
     // General
     in-out property <int> enter-does;
     in-out property <bool> always-copy;
+    in-out property <bool> quit-after;
     in-out property <string> save-dir;
     in-out property <string> name-pattern;
     in-out property <string> name-example;
     in-out property <int> format;
+    // the colour picker copies: 0 #hex, 1 rgb(), 2 hsl()
+    in-out property <int> colour-format;
     in-out property <bool> fits-discord;
     // "Also show in Echo": the switch, and Echo's Screenshots folder ("" = Echo isn't on this PC: no row)
     in-out property <bool> echo-shots;
@@ -158,6 +209,31 @@ export global SS {
     in-out property <string> ui-bg;
     in-out property <bool> autostart;
     in-out property <bool> sounds;
+    // game screenshots in the Library (26 Nov 2026): Steam's switch + where Steam is, the added folders
+    in-out property <bool> steam-shots;
+    in-out property <string> steam-note;
+    in-out property <[string]> game-dirs;
+    // Echo Cloud backup (26 Nov 2026): the two switches, the worker's status line, how many are up there, "click again"
+    in-out property <bool> backup-captures;
+    in-out property <bool> backup-games;
+    in-out property <string> backup-status;
+    in-out property <int> backup-count;
+    in-out property <bool> backup-confirm;
+    // where it goes (26 Nov 2026, like Echo's own clouds): Echo Cloud's switch, the own places, the kinds to add, the form
+    in-out property <bool> backup-ec;
+    in-out property <[PlaceRow]> places;
+    in-out property <[ToolToggle]> place-kinds;
+    in-out property <string> place-adding;
+    in-out property <string> place-adding-name;
+    in-out property <bool> place-browser;
+    in-out property <[FormField]> place-fields;
+    in-out property <string> pf0;
+    in-out property <string> pf1;
+    in-out property <string> pf2;
+    in-out property <string> pf3;
+    in-out property <string> pf4;
+    in-out property <bool> place-busy;
+    in-out property <string> place-msg;
     // share links
     in-out property <string> share-email;
     // what's typed in the sign-in box (email, then the code); emptied when the code is sent
@@ -168,6 +244,9 @@ export global SS {
     in-out property <bool> share-check;
     in-out property <bool> share-both;
     in-out property <bool> share-once;
+    // Appearance > Size: 0 = Auto, else a percent; the hint says what Auto gives on this screen
+    in-out property <int> ui-scale;
+    in-out property <string> ui-scale-hint;
     // Capture
     in-out property <int> delay;
     in-out property <bool> pointer;
@@ -220,13 +299,13 @@ export global SS {
 
 export component SettingsView inherits Rectangle {
     forward-focus: keys-fs;
-    // Aimdot's / Echo's settings (21 Nov 2026: "I like the layout of Aimdot's menus - you scroll and it goes through the
-    // sections"): one long page, a section list that follows the scroll, a search (Ctrl+F). SS.sec = the section to
+    // Aimdot's / Echo's settings (21 Nov 2026, Aimdot's layout: scrolling goes through the
+    // sections): one long page, a section list that follows the scroll, a search (Ctrl+F). SS.sec = the section to
     // show when the window opens.
-    property <string> active: -sv.content-y + 80px >= about-s.y ? "about" : -sv.content-y + 80px >= start-s.y ? "start" : -sv.content-y + 80px >= appearance-s.y ? "appearance" : -sv.content-y + 80px >= share-s.y ? "share" : -sv.content-y + 80px >= library-s.y ? "library" : -sv.content-y + 80px >= done-s.y ? "done" : -sv.content-y + 80px >= hotkeys-s.y ? "hotkeys" : -sv.content-y + 80px >= keys-s.y ? "keys" : "capture";
+    property <string> active: -sv.content-y + 80px >= about-s.y ? "about" : -sv.content-y + 80px >= updates-s.y ? "updates" : -sv.content-y + 80px >= start-s.y ? "start" : -sv.content-y + 80px >= appearance-s.y ? "appearance" : -sv.content-y + 80px >= share-s.y ? "share" : -sv.content-y + 80px >= library-s.y ? "library" : -sv.content-y + 80px >= done-s.y ? "done" : -sv.content-y + 80px >= hotkeys-s.y ? "hotkeys" : -sv.content-y + 80px >= keys-s.y ? "keys" : "capture";
     function go(id: string) {
         SS.sec = id;
-        sv.content-y = -min(max(0px, body.preferred-height - sv.visible-height), id == "keys" ? keys-s.y : id == "hotkeys" ? hotkeys-s.y : id == "done" ? done-s.y : id == "library" ? library-s.y : id == "share" ? share-s.y : id == "appearance" ? appearance-s.y : id == "start" ? start-s.y : id == "about" ? about-s.y : 0px);
+        sv.content-y = -min(max(0px, body.preferred-height - sv.visible-height), id == "keys" ? keys-s.y : id == "hotkeys" ? hotkeys-s.y : id == "done" ? done-s.y : id == "library" ? library-s.y : id == "share" ? share-s.y : id == "appearance" ? appearance-s.y : id == "start" ? start-s.y : id == "updates" ? updates-s.y : id == "about" ? about-s.y : 0px);
     }
     init => {
         if (SS.sec == "") {
@@ -304,15 +383,15 @@ export component SettingsView inherits Rectangle {
                     }
                     NavBtn { label: "Capture"; icon: "M4 7V5a1 1 0 0 1 1-1h2M17 4h2a1 1 0 0 1 1 1v2M20 17v2a1 1 0 0 1-1 1h-2M7 20H5a1 1 0 0 1-1-1v-2M9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0z"; on: Find.q == "" && root.active == "capture"; faded: Find.q != ""; clicked => { Find.q = ""; root.go("capture"); } }
                     NavBtn { label: "Editor keys"; icon: Ic.keys; on: Find.q == "" && root.active == "keys"; faded: Find.q != ""; clicked => { Find.q = ""; root.go("keys"); } }
-                    NavBtn { label: "Global hotkeys"; icon: "M12 3v6M8 5.5a7 7 0 1 0 8 0"; on: Find.q == "" && root.active == "hotkeys"; faded: Find.q != ""; clicked => { Find.q = ""; root.go("hotkeys"); } }
+                    NavBtn { label: "Global hotkeys"; icon: "M13 3L5 13.5h6L10 21l8-10.5h-6z"; on: Find.q == "" && root.active == "hotkeys"; faded: Find.q != ""; clicked => { Find.q = ""; root.go("hotkeys"); } }
                     Rectangle { height: 6px; }
                     HorizontalLayout {
                         padding-left: 10px;
-                        Text { text: "OUTPUT"; font-size: 11px; font-weight: 700; letter-spacing: 0.9px; color: T.dim; height: 26px; vertical-alignment: bottom; }
+                        Text { text: "YOUR PICTURES"; font-size: 11px; font-weight: 700; letter-spacing: 0.9px; color: T.dim; height: 26px; vertical-alignment: bottom; }
                     }
-                    NavBtn { label: "Done & saving"; icon: "M12 3v12M7 10l5 5l5-5M4 21h16"; on: Find.q == "" && root.active == "done"; faded: Find.q != ""; clicked => { Find.q = ""; root.go("done"); } }
+                    NavBtn { label: "Saving & copying"; icon: "M12 4v11 M7 10l5 5 5-5 M5 20h14"; on: Find.q == "" && root.active == "done"; faded: Find.q != ""; clicked => { Find.q = ""; root.go("done"); } }
                     NavBtn { label: "Library"; icon: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"; on: Find.q == "" && root.active == "library"; faded: Find.q != ""; clicked => { Find.q = ""; root.go("library"); } }
-                    NavBtn { label: "Share links"; icon: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"; on: Find.q == "" && root.active == "share"; faded: Find.q != ""; clicked => { Find.q = ""; root.go("share"); } }
+                    NavBtn { label: "Share links"; icon: "M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1 M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"; on: Find.q == "" && root.active == "share"; faded: Find.q != ""; clicked => { Find.q = ""; root.go("share"); } }
                     Rectangle { height: 6px; }
                     HorizontalLayout {
                         padding-left: 10px;
@@ -320,6 +399,7 @@ export component SettingsView inherits Rectangle {
                     }
                     NavBtn { label: "Appearance"; icon: Ic.palette; on: Find.q == "" && root.active == "appearance"; faded: Find.q != ""; clicked => { Find.q = ""; root.go("appearance"); } }
                     NavBtn { label: "Start"; icon: Ic.power; on: Find.q == "" && root.active == "start"; faded: Find.q != ""; clicked => { Find.q = ""; root.go("start"); } }
+                    NavBtn { label: SS.upd-available ? "Updates  •  new" : "Updates"; icon: Ic.reset; on: Find.q == "" && root.active == "updates"; faded: Find.q != ""; clicked => { Find.q = ""; root.go("updates"); } }
                     NavBtn { label: "About"; icon: Ic.info; on: Find.q == "" && root.active == "about"; faded: Find.q != ""; clicked => { Find.q = ""; root.go("about"); } }
                 Rectangle { }
             }
@@ -334,7 +414,7 @@ export component SettingsView inherits Rectangle {
                     spacing: 10px;
                     if Find.q != "": PageTitle { title: "Search"; sub: "Settings that match \"" + Find.q + "\""; }
                     capture-s := VerticalLayout {
-                        if Find.q == "" || Find.matches(Find.q, "capture timer delay pointer mouse full screenshot monitor all magnifier zoom buttons bar under the box pin save copy link done thumbnail corner editing last tool start select saved picture replace copy"): VerticalLayout {
+                        if Find.q == "" || Find.matches(Find.q, "capture timer delay pointer mouse full screenshot monitor all magnifier zoom buttons bar under the box pin save copy link done thumbnail corner editing last tool start select saved picture replace copy tools you see hide strip order toolbar"): VerticalLayout {
                             spacing: 14px;
                             padding-bottom: 40px;
                             PageTitle { title: "Capture"; sub: "Taking the picture and drawing on it."; }
@@ -401,6 +481,18 @@ Card {
                                 }
                             }
                         }
+Card {
+                            title: "Tools on the frozen screen";
+                            HorizontalLayout {
+                                Note { text: "Switch tools off to hide them (their keys still work). In an order of your own the first ten are in the bar, the rest under More."; horizontal-stretch: 1; }
+                                Btn { small: true; text: "Default order"; clicked => { SS.act("tool-order-reset"); } }
+                            }
+                            for t[i] in SS.tool-toggles: Row {
+                                label: t.name;
+                                Btn { y: (parent.height - self.height) / 2; small: true; icon: "M6 15l6-6l6 6"; enabled: i > 0; clicked => { SS.act("tool-up:" + t.id); } }
+                                Btn { y: (parent.height - self.height) / 2; small: true; icon: "M6 9l6 6l6-6"; enabled: i < SS.tool-toggles.length - 1; clicked => { SS.act("tool-down:" + t.id); } }
+                                Switch { y: (parent.height - self.height) / 2; on: t.on; toggled(v) => { SS.set("tool." + t.id, v ? "1" : "0"); } }
+                            }
                         }
                     }
                     keys-s := VerticalLayout {
@@ -442,8 +534,8 @@ Card {
                             on: SS.hotkeys-on;
                             toggled(v) => { SS.set("hotkeys", v ? "1" : "0"); }
                             Note {
-                                text: SS.win ? "Off until you turn it on. Without hotkeys: click the tray icon."
-                                    : "Off until you turn it on. On KDE, Plasma asks once and then owns the keys: change them later in System Settings > Shortcuts > Lasso. Without hotkeys: click the tray icon, or bind \"lasso --region\" in your desktop's shortcut settings.";
+                                text: SS.win ? "Off until you turn it on. Without hotkeys: click the tray icon, then Capture area."
+                                    : "Off until you turn it on. On KDE, Plasma asks once and then owns the keys: change them later in System Settings > Shortcuts > Lasso. Without hotkeys: click the tray icon, then Capture area - or bind \"lasso --region\" in your desktop's shortcut settings.";
                             }
                             Row {
                                 label: "Want the Print key?";
@@ -454,14 +546,20 @@ Card {
                             if SS.hk-note != "": Text { text: SS.hk-note; color: T.muted; font-size: 12.5px; wrap: word-wrap; }
                             for h in SS.hotkeys: Row {
                                 label: h.name;
-                                sub: !SS.win && h.kde != "" ? "KDE uses: " + h.kde : "";
+                                // KDE (26 Nov 2026): Plasma owns the key once it's set - show the one it really uses, a click
+                                // opens KDE's shortcut settings (before, the chip showed Lasso's default next to "KDE uses: ...")
+                                sub: !SS.win && h.kde != "" ? "set in KDE - click it to change it there" : "";
                                 KeyChip {
                                     y: (parent.height - self.height) / 2;
-                                    text: h.key;
+                                    text: !SS.win && h.kde != "" ? h.kde : h.key;
                                     listening: SS.listening == "hk." + h.id;
                                     clicked => {
-                                        SS.listen("hk." + h.id);
-                                        keys-fs.focus();
+                                        if (!SS.win && h.kde != "") {
+                                            SS.act("system-keys");
+                                        } else {
+                                            SS.listen("hk." + h.id);
+                                            keys-fs.focus();
+                                        }
                                     }
                                 }
                             }
@@ -469,12 +567,12 @@ Card {
                         }
                     }
                     done-s := VerticalLayout {
-                        if Find.q == "" || Find.matches(Find.q, "enter done copy save link always copy fits discord 10 mb file too large save folder file name pattern format png jpg jpeg webp echo screenshots"): VerticalLayout {
+                        if Find.q == "" || Find.matches(Find.q, "saving copying finishing enter done copy save link always copy fits discord 10 mb file too large sounds sound camera shutter click chime save folder file name pattern format png jpg jpeg webp echo screenshots colour color picker hex rgb hsl"): VerticalLayout {
                             spacing: 14px;
                             padding-bottom: 40px;
-                            PageTitle { title: "Done & saving"; sub: "What Enter does, and where pictures go."; }
+                            PageTitle { title: "Saving & copying"; sub: "What Enter does, where pictures go and what they're called."; }
                             Card {
-                            title: "When you're done";
+                            title: "Finishing a capture";
                             Row {
                                 label: "Enter (and the ✓ button) does";
                                 sub: "Copy, Save, Pin and Share link close the frozen screen; Esc keeps it for Restore";
@@ -491,9 +589,19 @@ Card {
                                 Switch { y: (parent.height - self.height) / 2; on: SS.always-copy; toggled(v) => { SS.set("always_copy", v ? "1" : "0"); } }
                             }
                             Row {
-                                label: "Fits Discord, always";
-                                sub: "pictures over 10 MB get smaller (lossless first, then JPEG) - no \"file too large\"";
+                                label: "Quit after copying or saving";
+                                sub: "Lasso closes after each picture, its hotkeys too - start it again with your own shortcut";
+                                Switch { y: (parent.height - self.height) / 2; on: SS.quit-after; toggled(v) => { SS.set("quit_after", v ? "1" : "0"); } }
+                            }
+                            Row {
+                                label: "Always fit Discord's 10 MB limit";
+                                sub: "bigger pictures get smaller (lossless first, then JPEG) - no \"file too large\"";
                                 Switch { y: (parent.height - self.height) / 2; on: SS.fits-discord; toggled(v) => { SS.set("fits_discord", v ? "1" : "0"); } }
+                            }
+                            Row {
+                                label: "Camera sound";
+                                sub: "a shutter sound when a picture is copied or saved";
+                                Switch { y: (parent.height - self.height) / 2; on: SS.sounds; toggled(v) => { SS.set("sounds", v ? "1" : "0"); } }
                             }
                         }
 Card {
@@ -536,6 +644,15 @@ Card {
                                     picked(v) => { SS.set("format", v == 1 ? "jpg" : v == 2 ? "webp" : "png"); }
                                 }
                             }
+                            Row {
+                                label: "Colour picker copies";
+                                Seg {
+                                    compact: true;
+                                    opts: [{ label: "#14a38b", value: 0 }, { label: "RGB", value: 1 }, { label: "HSL", value: 2 }];
+                                    value: SS.colour-format;
+                                    picked(v) => { SS.set("colour_format", v == 1 ? "rgb" : v == 2 ? "hsl" : "hex"); }
+                                }
+                            }
                             if SS.echo-dir != "": Row {
                                 label: "Also show in Echo";
                                 sub: "a copy of every picture you save goes to Echo's Screenshots page (" + SS.echo-dir + ")";
@@ -545,12 +662,12 @@ Card {
                         }
                     }
                     library-s := VerticalLayout {
-                        if Find.q == "" || Find.matches(Find.q, "library keep last captures days what goes in used every nothing tools you see hide strip"): VerticalLayout {
+                        if Find.q == "" || Find.matches(Find.q, "library keep last captures days what goes in used every nothing game games steam screenshots folder folders xbox nvidia medal launcher echo cloud backup back up google drive pcloud mega webdav sftp s3 nas folder cloud place"): VerticalLayout {
                             spacing: 14px;
                             padding-bottom: 40px;
                             PageTitle { title: "Library"; sub: "Your last captures, kept on this PC."; }
                             Card {
-                            title: "Library";
+                            title: "Keeping captures";
                             Row {
                                 label: "Keep the last";
                                 val: round(SS.keep-count) + " captures";
@@ -574,17 +691,101 @@ Card {
                             Note { text: SS.folder-note; }
                         }
 Card {
-                            title: "Tools you see";
-                            HorizontalLayout {
-                                Note { text: "Switch tools off to hide them (their keys still work); the arrows change the strip's order."; horizontal-stretch: 1; }
-                                Btn { small: true; text: "Default order"; clicked => { SS.act("tool-order-reset"); } }
+                            title: "Game screenshots";
+                            Row {
+                                label: "Steam screenshots";
+                                sub: SS.steam-note;
+                                Switch { y: (parent.height - self.height) / 2; on: SS.steam-shots; toggled(v) => { SS.set("steam_shots", v ? "1" : "0"); } }
                             }
-                            for t[i] in SS.tool-toggles: Row {
-                                label: t.name;
-                                Btn { y: (parent.height - self.height) / 2; small: true; icon: "M6 15l6-6l6 6"; enabled: i > 0; clicked => { SS.act("tool-up:" + t.id); } }
-                                Btn { y: (parent.height - self.height) / 2; small: true; icon: "M6 9l6 6l6-6"; enabled: i < SS.tool-toggles.length - 1; clicked => { SS.act("tool-down:" + t.id); } }
-                                Switch { y: (parent.height - self.height) / 2; on: t.on; toggled(v) => { SS.set("tool." + t.id, v ? "1" : "0"); } }
+                            for d[i] in SS.game-dirs: Row {
+                                label: "Added folder";
+                                sub: d;
+                                Btn { y: (parent.height - self.height) / 2; small: true; text: "Remove"; clicked => { SS.act("game-dir-remove:" + i); } }
                             }
+                            Row {
+                                label: "Other launchers";
+                                sub: "Xbox Game Bar, NVIDIA, Medal... - add the folder they save screenshots in";
+                                Btn { y: (parent.height - self.height) / 2; small: true; text: "Add a folder"; clicked => { SS.act("game-dir-add"); } }
+                            }
+                            Note { text: "They show up in the Library (by game) and the tray's latest pictures. Lasso shows them where they are - nothing is moved (the backup below can copy them)."; }
+                        }
+                        Card {
+                            title: "Backup";
+                            Row {
+                                label: "Back up my captures";
+                                sub: "the finished picture, as PNG - again when you edit it later";
+                                Switch { y: (parent.height - self.height) / 2; on: SS.backup-captures; toggled(v) => { SS.set("backup_captures", v ? "1" : "0"); } }
+                            }
+                            Row {
+                                label: "Back up game screenshots";
+                                sub: "Steam's and the added folders above (only the ones switched on there)";
+                                Switch { y: (parent.height - self.height) / 2; on: SS.backup-games; toggled(v) => { SS.set("backup_games", v ? "1" : "0"); } }
+                            }
+                            Text { text: "WHERE IT GOES  -  as many places as you like"; color: T.muted; font-size: 11px; font-weight: 600; }
+                            Row {
+                                label: "Echo Cloud";
+                                sub: SS.share-email == "" ? "needs your Echo Cloud account: Share links > Sign in"
+                                    : SS.backup-ec && SS.backup-status != "" ? SS.backup-status
+                                    : "uses your plan's storage (Echo doesn't show these)";
+                                Switch { y: (parent.height - self.height) / 2; on: SS.backup-ec; toggled(v) => { SS.set("backup_ec", v ? "1" : "0"); } }
+                            }
+                            for p in SS.places: Row {
+                                label: p.name;
+                                sub: p.sub;
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    alignment: end;
+                                    Btn { y: (parent.height - self.height) / 2; small: true; text: "Remove"; clicked => { SS.act("place-remove:" + p.id); } }
+                                    Switch { y: (parent.height - self.height) / 2; on: p.on; toggled(v) => { SS.act("place-on:" + p.id + ":" + (v ? "1" : "0")); } }
+                                }
+                            }
+                            if SS.place-adding == "": VerticalLayout {
+                                spacing: 8px;
+                                Text { text: "Add your own cloud or a folder (a NAS, or the Google Drive / OneDrive / Dropbox folder on this PC):"; color: T.muted; font-size: 12.5px; wrap: word-wrap; }
+                                ChipFlow { items: SS.place-kinds; on: false; act(a) => { SS.act("place-" + a); } }
+                            }
+                            if SS.place-adding != "": Rectangle {
+                                border-radius: 10px;
+                                background: T.bg;
+                                border-width: 1px;
+                                border-color: T.line;
+                                height: fl.preferred-height;
+                                fl := VerticalLayout {
+                                    padding: 14px;
+                                    spacing: 10px;
+                                    Text { text: "Add " + SS.place-adding-name; color: T.text; font-size: 14px; font-weight: 600; }
+                                    if SS.place-browser: Text {
+                                        text: "Your browser opens to sign in. Lasso only sees the files it makes there, nothing else in your " + SS.place-adding-name + ".";
+                                        color: T.muted;
+                                        font-size: 12.5px;
+                                        wrap: word-wrap;
+                                    }
+                                    if SS.place-fields.length > 0: FormBox { label: SS.place-fields[0].label; hint: SS.place-fields[0].hint; secret: SS.place-fields[0].secret; text <=> SS.pf0; accepted => { SS.act("place-connect"); } }
+                                    if SS.place-fields.length > 1: FormBox { label: SS.place-fields[1].label; hint: SS.place-fields[1].hint; secret: SS.place-fields[1].secret; text <=> SS.pf1; accepted => { SS.act("place-connect"); } }
+                                    if SS.place-fields.length > 2: FormBox { label: SS.place-fields[2].label; hint: SS.place-fields[2].hint; secret: SS.place-fields[2].secret; text <=> SS.pf2; accepted => { SS.act("place-connect"); } }
+                                    if SS.place-fields.length > 3: FormBox { label: SS.place-fields[3].label; hint: SS.place-fields[3].hint; secret: SS.place-fields[3].secret; text <=> SS.pf3; accepted => { SS.act("place-connect"); } }
+                                    if SS.place-fields.length > 4: FormBox { label: SS.place-fields[4].label; hint: SS.place-fields[4].hint; secret: SS.place-fields[4].secret; text <=> SS.pf4; accepted => { SS.act("place-connect"); } }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: end;
+                                        Btn { small: true; text: "Cancel"; clicked => { SS.act("place-cancel"); } }
+                                        Btn { small: true; primary: true; enabled: !SS.place-busy; text: SS.place-browser ? "Sign in" : "Connect"; clicked => { SS.act("place-connect"); } }
+                                    }
+                                }
+                            }
+                            if SS.place-msg != "": Text { text: SS.place-msg; color: T.muted; font-size: 12.5px; wrap: word-wrap; }
+                            Note { text: "Off until you switch on what and where. Deleting a picture on this PC keeps its backups. Share links always use Echo Cloud."; }
+                            if SS.backup-count > 0: Row {
+                                label: SS.backup-confirm ? "Delete " + SS.backup-count + " pictures from Echo Cloud?" : "Delete the Echo Cloud backup";
+                                sub: SS.backup-confirm ? "switches Echo Cloud off here; can't be undone - the pictures on this PC stay" : SS.backup-count + " pictures in Echo Cloud";
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: end;
+                                    if SS.backup-confirm: Btn { y: (parent.height - self.height) / 2; small: true; text: "Cancel"; clicked => { SS.backup-confirm = false; } }
+                                    Btn { y: (parent.height - self.height) / 2; small: true; danger: true; text: SS.backup-confirm ? "Delete" : "Delete..."; clicked => { if SS.backup-confirm { SS.backup-confirm = false; SS.act("backup-delete"); } else { SS.backup-confirm = true; } } }
+                                }
+                            }
+                        }
                         }
                         }
                     }
@@ -594,14 +795,14 @@ Card {
                             padding-bottom: 40px;
                             PageTitle { title: "Share links"; sub: "sonela.app/s/... links for your screenshots."; }
                             Card {
-                            title: "Share links";
+                            title: "Your links";
                             has-switch: true;
                             on: SS.share-on;
                             toggled(v) => { SS.set("share_on", v ? "1" : "0"); }
                             if !SS.share-on: Note { text: "Off: the Share link button copies the picture instead. On: Ctrl+L puts a sonela.app/s/... link on the clipboard - no account needed."; }
                             if SS.share-on && SS.share-email == "": Note { text: "No account needed - links work right away."; }
                             // how long links last first: only "Forever" needs an account, so only then the sign-in shows (22 Nov
-                            // 2026, the user: "it isn't clear that you only need to sign in for permanent links")
+                            // 2026: it wasn't clear that only permanent links need a sign-in)
                             if SS.share-on: Row {
                                 label: "Links last";
                                 Seg {
@@ -678,10 +879,26 @@ Card {
                         }
                     }
                     appearance-s := VerticalLayout {
-                        if Find.q == "" || Find.matches(Find.q, "appearance theme themes look colour color dark light teal violet coral ocean seasonal custom match system accent background"): VerticalLayout {
+                        if Find.q == "" || Find.matches(Find.q, "appearance theme themes look colour color dark light teal violet coral ocean seasonal custom match system accent background size zoom scale bigger smaller big screen 1440p 4k"): VerticalLayout {
                             spacing: 14px;
                             padding-bottom: 40px;
                             PageTitle { title: "Appearance"; sub: "Pick a look - the window and the bars on the frozen screen follow it."; }
+                            Card {
+                            title: "Size";
+                            // bigger on big screens, like Echo (uiscale.rs): Auto = 115 % on 1440p
+                            Row {
+                                label: "Window size";
+                                sub: "the Library and Settings; the bars on the frozen screen keep theirs";
+                                Seg {
+                                    y: (parent.height - self.height) / 2;
+                                    compact: true;
+                                    opts: [{ label: "Auto", value: 0 }, { label: "90 %", value: 90 }, { label: "100 %", value: 100 }, { label: "115 %", value: 115 }, { label: "125 %", value: 125 }, { label: "150 %", value: 150 }];
+                                    value: SS.ui-scale;
+                                    picked(v) => { SS.set("ui_scale", v); }
+                                }
+                            }
+                            Note { text: SS.ui-scale-hint; }
+                            }
                             Card {
                             title: "Look";
                             // Echo's / Aimdot's theme cards (21 Nov 2026); the bars on the frozen screen follow too
@@ -712,51 +929,25 @@ Card {
                         }
                     }
                     start-s := VerticalLayout {
-                        if Find.q == "" || Find.matches(Find.q, "start with my pc computer login autostart boot sounds sound click chime tray"): VerticalLayout {
+                        if Find.q == "" || Find.matches(Find.q, "start with my pc computer login autostart boot tray"): VerticalLayout {
                             spacing: 14px;
                             padding-bottom: 40px;
-                            PageTitle { title: "Start"; sub: "What happens when you log in."; }
+                            PageTitle { title: "Start"; sub: "What happens when you turn on your PC."; }
                             Card {
-                            title: "Start";
                             Row {
                                 label: "Start Lasso with your PC";
                                 sub: "it waits in the tray (small, nothing runs until you capture)";
                                 Switch { y: (parent.height - self.height) / 2; on: SS.autostart; toggled(v) => { SS.set("autostart", v ? "1" : "0"); } }
                             }
-                            Row {
-                                label: "Sounds";
-                                sub: "a soft click when the screen freezes, a chime when copied / saved";
-                                Switch { y: (parent.height - self.height) / 2; on: SS.sounds; toggled(v) => { SS.set("sounds", v ? "1" : "0"); } }
-                            }
                         }
                         }
                     }
-                    about-s := VerticalLayout {
-                        if Find.q == "" || Find.matches(Find.q, "about version help updates update channel beta dev stable privacy count daily numbers tray quit log"): VerticalLayout {
+                    updates-s := VerticalLayout {
+                        if Find.q == "" || Find.matches(Find.q, "updates update new version check channel beta dev stable upgrade"): VerticalLayout {
                             spacing: 14px;
                             padding-bottom: 40px;
-                            PageTitle { title: "About"; sub: "Help, updates and privacy."; }
-                            HorizontalLayout {
-                            spacing: 14px;
-                            LogoMark { width: 56px; height: 56px; }
-                            VerticalLayout {
-                                alignment: center;
-                                Text { text: "Sonela Lasso"; font-size: 22px; font-weight: 700; color: T.text; }
-                                Text { text: "Version " + SS.version + " · sonela.app/lasso"; font-size: 13px; color: T.muted; }
-                            }
-                        }
-Card {
-                            title: "Help";
-                            Note { text: "Take a screenshot: click the tray icon (or your hotkey), drag a box, draw, then Enter. Esc closes at once - the tray menu's \"Restore last capture\" brings it back. Press ? on the frozen screen for every key."; }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                alignment: start;
-                                Btn { small: true; text: "Open the log folder"; clicked => { SS.act("open-log"); } }
-                                Btn { small: true; text: "Capture now"; primary: true; clicked => { SS.act("capture"); } }
-                            }
-                        }
-Card {
-                            title: "Updates";
+                            PageTitle { title: "Updates"; sub: "You have Lasso " + SS.version + ". It keeps itself up to date."; }
+                            Card {
                             Row {
                                 label: SS.upd-available ? "Lasso " + SS.upd-version + " is out" : "Lasso updates";
                                 sub: SS.upd-status;
@@ -833,6 +1024,38 @@ Card {
                             if SS.upd-can-check: Note { text: "Going back to Stable: you keep the version you have until Stable gets a newer one."; }
                             Note { text: "Lasso checks sonela.app every few hours. The check sends only Lasso's version and your system type (Windows or Linux) - no ID, nothing about you."; }
                         }
+                        }
+                    }
+                    about-s := VerticalLayout {
+                        if Find.q == "" || Find.matches(Find.q, "about version help privacy count daily numbers tray quit log"): VerticalLayout {
+                            spacing: 14px;
+                            padding-bottom: 40px;
+                            PageTitle { title: "About"; sub: "Help and privacy."; }
+                            HorizontalLayout {
+                            spacing: 14px;
+                            LogoMark { width: 56px; height: 56px; }
+                            VerticalLayout {
+                                alignment: center;
+                                Text { text: "Sonela Lasso"; font-size: 22px; font-weight: 700; color: T.text; }
+                                Text { text: "Version " + SS.version + " · sonela.app/lasso"; font-size: 13px; color: T.muted; }
+                                Text {
+                                    text: SS.upd-available ? "Lasso " + SS.upd-version + " is out - see Updates" : "Updates";
+                                    font-size: 13px;
+                                    color: T.accent;
+                                    TouchArea { mouse-cursor: pointer; clicked => { Find.q = ""; root.go("updates"); } }
+                                }
+                            }
+                        }
+Card {
+                            title: "Help";
+                            Note { text: "Take a screenshot: click the tray icon and Capture area (or press your hotkey), drag a box, draw, then Enter. The tray icon also shows your latest captures: click one to copy it. Esc closes at once - the tray menu's \"Restore last capture\" brings it back. Press ? on the frozen screen for every key."; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Btn { small: true; text: "Open the log folder"; clicked => { SS.act("open-log"); } }
+                                Btn { small: true; text: "Capture now"; primary: true; clicked => { SS.act("capture"); } }
+                            }
+                        }
 Card {
                             title: "Privacy";
                             Row {
@@ -843,7 +1066,7 @@ Card {
                         }
                         }
                     }
-                    if Find.q != "" && !Find.matches(Find.q, "capture timer delay pointer mouse full screenshot monitor all magnifier zoom buttons bar under the box pin save copy link done thumbnail corner editing last tool start select saved picture replace copy keys keyboard shortcut shortcuts editor frozen screen reset default change tool undo redo copy save global hotkeys hotkey keys print screen capture area full window repeat restore delete last kde shortcuts enter done copy save link always copy fits discord 10 mb file too large save folder file name pattern format png jpg jpeg webp echo screenshots library keep last captures days what goes in used every nothing tools you see hide strip share link links sonela account sign in email echo cloud private info view once expire expiry copy picture appearance theme themes look colour color dark light teal violet coral ocean seasonal custom match system accent background start with my pc computer login autostart boot sounds sound click chime tray about version help updates update channel beta dev stable privacy count daily numbers tray quit log"): Note { text: "Nothing found. Try another word, like \"theme\", \"hotkey\" or \"folder\"."; }
+                    if Find.q != "" && !Find.matches(Find.q, "capture timer delay pointer mouse full screenshot monitor all magnifier zoom buttons bar under the box pin save copy link done thumbnail corner editing last tool start select saved picture replace copy keys keyboard shortcut shortcuts editor frozen screen reset default change tool undo redo copy save global hotkeys hotkey keys print screen capture area full window repeat restore delete last kde shortcuts enter done copy save link always copy fits discord 10 mb file too large save folder file name pattern format png jpg jpeg webp echo screenshots colour color picker hex rgb hsl library keep last captures days what goes in used every nothing game games steam folder folders xbox nvidia medal launcher tools you see hide strip share link links sonela account sign in email echo cloud private info view once expire expiry copy picture appearance theme themes look colour color dark light teal violet coral ocean seasonal custom match system accent background start with my pc computer login autostart boot sounds sound camera shutter click chime tray about version help updates update new check upgrade channel beta dev stable privacy count daily numbers tray quit log"): Note { text: "Nothing found. Try another word, like \"theme\", \"hotkey\" or \"folder\"."; }
                     // room so the last section can scroll to the top
                     Rectangle { height: max(0px, sv.visible-height - about-s.preferred-height - 40px); }
                 }

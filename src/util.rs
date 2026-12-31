@@ -65,7 +65,6 @@ pub fn local_from_unix(t: i64) -> (i32, u32, u32, u32, u32, u32) {
 }
 
 /// UTC seconds -> civil date/time
-#[cfg_attr(not(windows), allow(dead_code))]
 pub fn civil(t: i64) -> (i32, u32, u32, u32, u32, u32) {
     let days = t.div_euclid(86400);
     let secs = t.rem_euclid(86400);
@@ -107,8 +106,30 @@ pub fn name_from_pattern(pat: &str, app: &str) -> String {
     n
 }
 
+/// The program's own file, to start it again (the Library / Settings window, the menu entry). On Linux a rebuild or an
+/// update that replaces the file leaves the running program pointing at "<path> (deleted)" (3 Dec 2026: the dev copy's
+/// Library and Settings stopped opening after a build) - then the new file at the same path is the one to start.
+pub fn own_exe() -> std::path::PathBuf {
+    let p = std::env::current_exe().unwrap_or_else(|_| "lasso".into());
+    match replaced_exe(&p.to_string_lossy()) {
+        Some(n) if std::path::Path::new(&n).exists() => n.into(),
+        _ => p,
+    }
+}
+
+/// "<path> (deleted)" -> the path
+pub fn replaced_exe(p: &str) -> Option<String> {
+    p.strip_suffix(" (deleted)").map(str::to_string)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_replaced_program_file_is_found_again() {
+        assert_eq!(super::replaced_exe("/opt/lasso/lasso (deleted)").as_deref(), Some("/opt/lasso/lasso"));
+        assert_eq!(super::replaced_exe("/opt/lasso/lasso"), None);
+    }
+
     #[test]
     fn civil_dates() {
         assert_eq!(super::civil(0), (1970, 1, 1, 0, 0, 0));
@@ -126,4 +147,10 @@ mod tests {
     fn decode() {
         assert_eq!(super::url_decode("/a%20b"), "/a b");
     }
+}
+
+/// A web page in the default browser (Explorer hands a URL on to it on Windows)
+pub fn open_url(url: &str) {
+    let opener = if cfg!(windows) { "explorer" } else { "xdg-open" };
+    let _ = std::process::Command::new(opener).arg(url).spawn();
 }

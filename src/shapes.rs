@@ -85,6 +85,12 @@ impl R {
         let y = self.y.round() as i32;
         IR { x, y, w: (self.r().round() as i32 - x).max(0), h: (self.b().round() as i32 - y).max(0) }
     }
+    /// The same rectangle on whole pixels, as it's saved. The capture box is always drawn from this one: the mouse gives
+    /// positions between two pixels, and the bright picture in the box is cut at whole ones. Drawn at the mouse's place it was
+    /// stretched by up to a pixel, another way with every move, so it wobbled while a corner was dragged (23 Dec 2026).
+    pub fn whole(&self) -> R {
+        self.ir().f()
+    }
 }
 
 /// Rectangle in whole pixels.
@@ -134,11 +140,15 @@ pub enum Tool {
     Blur,
     Spotlight,
     Picker,
+    Measure,
+    Magnify,
+    Emoji,
 }
 
 impl Tool {
-    /// The order of the tool strip (overlay.html): select, crop | drawing tools | blur, spotlight, picker
-    pub const ALL: [Tool; 13] = [
+    /// The order of the tool strip (overlay.html): select, crop | drawing tools | blur, spotlight, picker | ruler,
+    /// magnifier, emoji (4 Dec 2026: added at the end so older tool orders and hidden lists stay the same)
+    pub const ALL: [Tool; 16] = [
         Tool::Select,
         Tool::Crop,
         Tool::Pen,
@@ -152,6 +162,9 @@ impl Tool {
         Tool::Blur,
         Tool::Spotlight,
         Tool::Picker,
+        Tool::Measure,
+        Tool::Magnify,
+        Tool::Emoji,
     ];
     pub fn index(self) -> usize {
         Tool::ALL.iter().position(|t| *t == self).unwrap_or(0)
@@ -171,6 +184,9 @@ impl Tool {
             Tool::Blur => "blur",
             Tool::Spotlight => "spotlight",
             Tool::Picker => "picker",
+            Tool::Measure => "measure",
+            Tool::Magnify => "magnify",
+            Tool::Emoji => "emoji",
         }
     }
     pub fn name(self) -> &'static str {
@@ -188,6 +204,9 @@ impl Tool {
             Tool::Blur => "Blur",
             Tool::Spotlight => "Spotlight",
             Tool::Picker => "Colour picker",
+            Tool::Measure => "Ruler",
+            Tool::Magnify => "Magnifier",
+            Tool::Emoji => "Emoji",
         }
     }
     pub fn from_id(s: &str) -> Option<Tool> {
@@ -200,6 +219,10 @@ impl Tool {
             Tool::Step => (16.0, 80.0, 28.0),
             Tool::Blur => (2.0, 40.0, 10.0),
             Tool::Highlight => (8.0, 60.0, 18.0),
+            Tool::Measure => (1.0, 12.0, 2.0),
+            // the magnifier's slider is its zoom
+            Tool::Magnify => (1.5, 4.0, 2.0),
+            Tool::Emoji => (24.0, 320.0, 72.0),
             _ => (1.0, 40.0, 4.0),
         }
     }
@@ -207,13 +230,13 @@ impl Tool {
         !matches!(self, Tool::Select | Tool::Crop | Tool::Picker | Tool::Spotlight)
     }
     pub fn has_color(self) -> bool {
-        !matches!(self, Tool::Select | Tool::Crop | Tool::Picker | Tool::Blur | Tool::Spotlight)
+        !matches!(self, Tool::Select | Tool::Crop | Tool::Picker | Tool::Blur | Tool::Spotlight | Tool::Emoji)
     }
     pub fn has_fill(self) -> bool {
         matches!(self, Tool::Rect | Tool::Ellipse)
     }
     pub fn has_shadow(self) -> bool {
-        matches!(self, Tool::Pen | Tool::Line | Tool::Arrow | Tool::Rect | Tool::Ellipse | Tool::Text | Tool::Step)
+        matches!(self, Tool::Pen | Tool::Line | Tool::Arrow | Tool::Rect | Tool::Ellipse | Tool::Text | Tool::Step | Tool::Magnify | Tool::Emoji)
     }
 }
 
@@ -231,6 +254,12 @@ pub enum Kind {
     Spotlight { r: R },
     /// A pasted picture; `id` = key in Doc::images
     Image { r: R, id: String },
+    /// The ruler: a line with its length, width x height and angle on it (marks.rs)
+    Measure { a: (f32, f32), b: (f32, f32) },
+    /// A round bubble showing the spot under it zoomed in (size = the zoom)
+    Magnify { r: R },
+    /// An emoji stamp; `id` = marks::EMOJI
+    Emoji { r: R, id: String },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -327,6 +356,8 @@ impl Shape {
             Kind::Arrow { a, b } => R::from_pts(*a, *b).inflate(pad + head_len(self.size)),
             Kind::Rect { r } | Kind::Ellipse { r } => r.inflate(pad),
             Kind::Blur { r, .. } | Kind::Spotlight { r } | Kind::Image { r, .. } => *r,
+            Kind::Measure { a, b } => crate::marks::measure_bbox(*a, *b, self.size),
+            Kind::Magnify { r } | Kind::Emoji { r, .. } => r.inflate(if self.shadow { 8.0 } else { 3.0 }),
             Kind::Text { at, text, bold, italic } => {
                 let (w, h, _, _) = text_metrics(text, self.size, *bold, *italic);
                 R::new(at.0, at.1, w, h).inflate(self.size / 8.0 + 2.0)
@@ -338,24 +369,24 @@ impl Shape {
     /// The rectangle its handles act on (rect-like shapes), None for the others.
     pub fn frame(&self) -> Option<R> {
         match &self.kind {
-            Kind::Rect { r } | Kind::Ellipse { r } | Kind::Blur { r, .. } | Kind::Spotlight { r } | Kind::Image { r, .. } => Some(*r),
+            Kind::Rect { r } | Kind::Ellipse { r } | Kind::Blur { r, .. } | Kind::Spotlight { r } | Kind::Image { r, .. } | Kind::Magnify { r } | Kind::Emoji { r, .. } => Some(*r),
             _ => None,
         }
     }
     pub fn set_frame(&mut self, n: R) {
         match &mut self.kind {
-            Kind::Rect { r } | Kind::Ellipse { r } | Kind::Blur { r, .. } | Kind::Spotlight { r } | Kind::Image { r, .. } => *r = n,
+            Kind::Rect { r } | Kind::Ellipse { r } | Kind::Blur { r, .. } | Kind::Spotlight { r } | Kind::Image { r, .. } | Kind::Magnify { r } | Kind::Emoji { r, .. } => *r = n,
             _ => {}
         }
     }
     pub fn ends(&self) -> Option<((f32, f32), (f32, f32))> {
         match &self.kind {
-            Kind::Line { a, b } | Kind::Arrow { a, b } => Some((*a, *b)),
+            Kind::Line { a, b } | Kind::Arrow { a, b } | Kind::Measure { a, b } => Some((*a, *b)),
             _ => None,
         }
     }
     pub fn set_ends(&mut self, na: (f32, f32), nb: (f32, f32)) {
-        if let Kind::Line { a, b } | Kind::Arrow { a, b } = &mut self.kind {
+        if let Kind::Line { a, b } | Kind::Arrow { a, b } | Kind::Measure { a, b } = &mut self.kind {
             *a = na;
             *b = nb;
         }
@@ -368,11 +399,11 @@ impl Shape {
         };
         match &mut self.kind {
             Kind::Pen { pts } | Kind::Highlight { pts } => pts.iter_mut().for_each(mv),
-            Kind::Line { a, b } | Kind::Arrow { a, b } => {
+            Kind::Line { a, b } | Kind::Arrow { a, b } | Kind::Measure { a, b } => {
                 mv(a);
                 mv(b);
             }
-            Kind::Rect { r } | Kind::Ellipse { r } | Kind::Blur { r, .. } | Kind::Spotlight { r } | Kind::Image { r, .. } => {
+            Kind::Rect { r } | Kind::Ellipse { r } | Kind::Blur { r, .. } | Kind::Spotlight { r } | Kind::Image { r, .. } | Kind::Magnify { r } | Kind::Emoji { r, .. } => {
                 *r = r.moved(dx, dy)
             }
             Kind::Text { at, .. } | Kind::Step { at, .. } => mv(at),
@@ -412,7 +443,12 @@ impl Shape {
                     d <= 1.0 && ((p.0 - cx) / ix).powi(2) + ((p.1 - cy) / iy).powi(2) >= 1.0
                 }
             }
-            Kind::Blur { r, .. } | Kind::Spotlight { r } | Kind::Image { r, .. } => r.inflate(tol).contains(p),
+            Kind::Blur { r, .. } | Kind::Spotlight { r } | Kind::Image { r, .. } | Kind::Emoji { r, .. } => r.inflate(tol).contains(p),
+            Kind::Measure { a, b } => crate::marks::measure_hit(*a, *b, self.size, p, tol),
+            Kind::Magnify { r } => {
+                let rad = r.w.min(r.h) / 2.0 + tol;
+                dist(p, (r.x + r.w / 2.0, r.y + r.h / 2.0)) <= rad
+            }
             Kind::Text { .. } => self.bbox().inflate(tol).contains(p),
             Kind::Step { at, .. } => dist(p, *at) <= self.size / 2.0 + tol,
         }
@@ -668,6 +704,9 @@ fn draw_shape(doc: &Doc, s: &Shape, clip: IR, tf: Transform, out: &mut PixmapMut
                 }
             }
         }
+        Kind::Measure { a, b } => crate::marks::draw_measure(out, clip, tf, s, *a, *b),
+        Kind::Magnify { r } => crate::marks::draw_magnify(doc, out, tf, s, r),
+        Kind::Emoji { r, id } => crate::marks::draw_emoji(out, tf, r, id),
     }
 }
 
@@ -687,11 +726,91 @@ fn draw_soft_shadow(s: &Shape, clip: IR, out: &mut PixmapMut) {
         let mut pm = tmp.as_mut();
         draw_shape(&empty, &sh, bb, tf, &mut pm);
     }
-    // black shape: colour channels are all 0 (premultiplied), so only the alpha needs the blur - same result as
-    // blur_px(.., 3), ~5x faster (dragging a shape with a shadow stayed smooth only this way, 20 Nov 2026)
-    blur_alpha(tmp.data_mut(), bb.w as usize, bb.h as usize, 3);
-    let pp = PixmapPaint { opacity: 0.45, ..PixmapPaint::default() };
-    out.draw_pixmap(bb.x - clip.x + 2, bb.y - clip.y + 3, tmp.as_ref(), &pp, Transform::identity(), None);
+    shadow_tiles(&tmp, bb, |x, y, tile| {
+        let pp = PixmapPaint { opacity: 0.45, ..PixmapPaint::default() };
+        stamp(out, bb.x + x - clip.x + 2, bb.y + y - clip.y + 3, tile, &pp);
+    });
+}
+
+/// Draws `pic` at `x`, `y`, also partly left of or above the picture. tiny-skia rounds a negative place one pixel too
+/// far in, so the last column / row lands on the neighbour's first one: a dark line through the shadow of a shape that
+/// reaches over the box's left or top edge (20 Dec 2026). What's outside is cut off here first.
+fn stamp(out: &mut PixmapMut, x: i32, y: i32, pic: &Pixmap, pp: &PixmapPaint) {
+    let (cx, cy) = ((-x).max(0), (-y).max(0));
+    let (w, h) = (pic.width() as i32 - cx, pic.height() as i32 - cy);
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    if cx == 0 && cy == 0 {
+        out.draw_pixmap(x, y, pic.as_ref(), pp, Transform::identity(), None);
+    } else if let Some(part) = tiny_skia::IntRect::from_xywh(cx, cy, w as u32, h as u32).and_then(|r| pic.clone_rect(r)) {
+        out.draw_pixmap(x + cx, y + cy, part.as_ref(), pp, Transform::identity(), None);
+    }
+}
+
+/// Side of the squares the shadow is blurred in, and how far the blur reaches (3 box passes of radius 3)
+const SHADOW_TILE: i32 = 64;
+const SHADOW_REACH: i32 = 9;
+
+/// The shape's black copy `tmp` (covering `bb`) blurred, handed out square by square: only squares with some of the
+/// shape within the blur's reach are blurred and drawn. Each is blurred with SHADOW_REACH px of its neighbours around
+/// it, so the pixels are the same as blurring the whole box. 7 Dec 2026: the whole box was blurred, and a long
+/// diagonal arrow's box is most of the screen - 64 ms per mouse move (the PC froze for 2 s) against 1.5 ms without it.
+/// Only the alpha counts: an emoji keeps its own colours when drawn, its shadow must still be black.
+fn shadow_tiles(tmp: &Pixmap, bb: IR, mut draw: impl FnMut(i32, i32, &Pixmap)) {
+    let (w, h) = (bb.w, bb.h);
+    let (tw, th) = ((w + SHADOW_TILE - 1) / SHADOW_TILE, (h + SHADOW_TILE - 1) / SHADOW_TILE);
+    let mut on = vec![false; (tw * th) as usize];
+    let data = tmp.data();
+    for y in 0..h {
+        let row = &data[(y * w * 4) as usize..((y + 1) * w * 4) as usize];
+        let (ty0, ty1) = (((y - SHADOW_REACH).max(0)) / SHADOW_TILE, ((y + SHADOW_REACH).min(h - 1)) / SHADOW_TILE);
+        let mut x = 0;
+        while x < w {
+            if row[(x * 4 + 3) as usize] == 0 {
+                x += 1;
+                continue;
+            }
+            let (tx0, tx1) = (((x - SHADOW_REACH).max(0)) / SHADOW_TILE, ((x + SHADOW_REACH).min(w - 1)) / SHADOW_TILE);
+            for ty in ty0..=ty1 {
+                for tx in tx0..=tx1 {
+                    on[(ty * tw + tx) as usize] = true;
+                }
+            }
+            // the next pixels mark the same squares until the reach crosses into another one: skip to there
+            x = ((tx1 + 1) * SHADOW_TILE - SHADOW_REACH).min((tx0 + 1) * SHADOW_TILE + SHADOW_REACH);
+        }
+    }
+    for ty in 0..th {
+        for tx in 0..tw {
+            if !on[(ty * tw + tx) as usize] {
+                continue;
+            }
+            let (cx, cy) = (tx * SHADOW_TILE, ty * SHADOW_TILE);
+            let (cw, ch) = (SHADOW_TILE.min(w - cx), SHADOW_TILE.min(h - cy));
+            // the square + the blur's reach, cut at the box's edge (where the whole-box blur clamps too)
+            let (x0, y0) = ((cx - SHADOW_REACH).max(0), (cy - SHADOW_REACH).max(0));
+            let (x1, y1) = ((cx + cw + SHADOW_REACH).min(w), (cy + ch + SHADOW_REACH).min(h));
+            let (ww, wh) = ((x1 - x0) as usize, (y1 - y0) as usize);
+            let mut a = vec![0u8; ww * wh];
+            for yy in 0..wh {
+                let s = (((y0 as usize + yy) * w as usize) + x0 as usize) * 4;
+                for (k, v) in a[yy * ww..(yy + 1) * ww].iter_mut().enumerate() {
+                    *v = data[s + k * 4 + 3];
+                }
+            }
+            blur_plane(&mut a, ww, wh, 3);
+            let Some(mut tile) = Pixmap::new(cw as u32, ch as u32) else { continue };
+            let td = tile.data_mut();
+            for yy in 0..ch as usize {
+                let srow = (yy + (cy - y0) as usize) * ww + (cx - x0) as usize;
+                for xx in 0..cw as usize {
+                    td[(yy * cw as usize + xx) * 4 + 3] = a[srow + xx];
+                }
+            }
+            draw(cx, cy, &tile);
+        }
+    }
 }
 
 /// Text onto the pixmap (glyph coverage blended by hand - tiny-skia has no text).
@@ -797,11 +916,7 @@ pub fn blur_px(out: &mut PixmapMut, r: IR, radius: i32) {
         let s = (((r.y as usize + y) * w as usize) + r.x as usize) * 4;
         buf[y * rw * 4..(y + 1) * rw * 4].copy_from_slice(&data[s..s + rw * 4]);
     }
-    let mut tmp = vec![0u8; buf.len()];
-    for _ in 0..3 {
-        box_pass(&buf, &mut tmp, rw, rh, rad as usize, true);
-        box_pass(&tmp, &mut buf, rw, rh, rad as usize, false);
-    }
+    crate::boxblur::blur3(&mut buf, rw, rh, rad as usize);
     for y in 0..rh {
         let s = (((r.y as usize + y) * w as usize) + r.x as usize) * 4;
         data[s..s + rw * 4].copy_from_slice(&buf[y * rw * 4..(y + 1) * rw * 4]);
@@ -809,12 +924,24 @@ pub fn blur_px(out: &mut PixmapMut, r: IR, radius: i32) {
 }
 
 /// blur_px's 3 box passes each way, on the alpha channel only (RGBA data whose colour channels are 0). Identical
-/// numbers: same clamped edges, same integer division.
+/// numbers: same clamped edges, same integer division. (Tests only since 7 Dec 2026: the shadow blurs squares.)
+#[cfg(test)]
 fn blur_alpha(data: &mut [u8], w: usize, h: usize, r: usize) {
     if w == 0 || h == 0 {
         return;
     }
     let mut a: Vec<u8> = data.chunks_exact(4).map(|p| p[3]).collect();
+    blur_plane(&mut a, w, h, r);
+    for (p, v) in data.chunks_exact_mut(4).zip(a) {
+        p[3] = v;
+    }
+}
+
+/// blur_alpha on one byte per pixel
+fn blur_plane(a: &mut [u8], w: usize, h: usize, r: usize) {
+    if w == 0 || h == 0 {
+        return;
+    }
     let mut t = vec![0u8; a.len()];
     let win = (2 * r + 1) as u32;
     for _ in 0..3 {
@@ -847,38 +974,6 @@ fn blur_alpha(data: &mut [u8], w: usize, h: usize, r: usize) {
             }
         }
     }
-    for (p, v) in data.chunks_exact_mut(4).zip(a) {
-        p[3] = v;
-    }
-}
-
-fn box_pass(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize, horiz: bool) {
-    let (n, lines) = if horiz { (w, h) } else { (h, w) };
-    let idx = |line: usize, i: usize| -> usize { if horiz { (line * w + i) * 4 } else { (i * w + line) * 4 } };
-    let win = (2 * r + 1) as u32;
-    for line in 0..lines {
-        let mut acc = [0u32; 4];
-        // window [-r, r] with clamped edges
-        for k in 0..=2 * r {
-            let i = (k as isize - r as isize).clamp(0, n as isize - 1) as usize;
-            let p = idx(line, i);
-            for c in 0..4 {
-                acc[c] += src[p + c] as u32;
-            }
-        }
-        for i in 0..n {
-            let p = idx(line, i);
-            for c in 0..4 {
-                dst[p + c] = (acc[c] / win) as u8;
-            }
-            let out_i = (i as isize - r as isize).clamp(0, n as isize - 1) as usize;
-            let in_i = (i as isize + r as isize + 1).clamp(0, n as isize - 1) as usize;
-            let (po, pi) = (idx(line, out_i), idx(line, in_i));
-            for c in 0..4 {
-                acc[c] = acc[c] + src[pi + c] as u32 - src[po + c] as u32;
-            }
-        }
-    }
 }
 
 /// The whole box as a finished picture (export / copy).
@@ -894,6 +989,65 @@ pub fn flatten(doc: &Doc, boxr: IR) -> Pic {
 
 #[cfg(test)]
 mod tests {
+    /// 7 Dec 2026: the shadow is blurred square by square, only near the shape - the same pixels as blurring the
+    /// whole box (the old way, done here by hand), and a long diagonal arrow no longer costs its whole box.
+    #[test]
+    fn shadow_in_squares_is_the_whole_box_blur() {
+        let d = Doc { base: Arc::new(Pic::new(1, 1)), shapes: vec![], images: HashMap::new() };
+        let shapes = [
+            Kind::Arrow { a: (30.0, 40.0), b: (900.0, 520.0) },
+            Kind::Pen { pts: vec![(10.0, 10.0), (200.0, 300.0), (60.0, 310.0), (400.0, 20.0)] },
+            Kind::Rect { r: R::new(5.0, 5.0, 130.0, 61.0) },
+        ];
+        for kind in shapes {
+            let s = Shape { kind, color: [220, 30, 30, 255], size: 6.0, fill: false, shadow: true };
+            let bb = s.bbox().inflate(6.0).ir();
+            let mut tmp = Pixmap::new(bb.w as u32, bb.h as u32).unwrap();
+            let mut sh = s.clone();
+            sh.shadow = false;
+            sh.color = [0, 0, 0, 255];
+            draw_shape(&d, &sh, bb, Transform::from_translate(-bb.x as f32, -bb.y as f32), &mut tmp.as_mut());
+            let mut whole = tmp.clone();
+            blur_alpha(whole.data_mut(), bb.w as usize, bb.h as usize, 3);
+            let mut tiled = Pixmap::new(bb.w as u32, bb.h as u32).unwrap();
+            let mut n = 0;
+            shadow_tiles(&tmp, IR { x: 0, y: 0, ..bb }, |x, y, t| {
+                n += 1;
+                tiled.draw_pixmap(x, y, t.as_ref(), &PixmapPaint { blend_mode: BlendMode::Source, ..PixmapPaint::default() }, Transform::identity(), None);
+            });
+            let a: Vec<u8> = whole.data().iter().skip(3).step_by(4).copied().collect();
+            let b: Vec<u8> = tiled.data().iter().skip(3).step_by(4).copied().collect();
+            assert_eq!(a, b, "{:?}", s.kind);
+            assert!(n > 0);
+        }
+        // the long arrow: far fewer squares than its box holds
+        let s = Shape { kind: Kind::Arrow { a: (50.0, 50.0), b: (2500.0, 1380.0) }, color: [0, 0, 0, 255], size: 6.0, fill: false, shadow: false };
+        let bb = s.bbox().ir();
+        let mut tmp = Pixmap::new(bb.w as u32, bb.h as u32).unwrap();
+        draw_shape(&d, &s, bb, Transform::from_translate(-bb.x as f32, -bb.y as f32), &mut tmp.as_mut());
+        let mut n = 0;
+        shadow_tiles(&tmp, bb, |_, _, _| n += 1);
+        let all = ((bb.w + 63) / 64) * ((bb.h + 63) / 64);
+        assert!(n * 4 < all, "{n} of {all} squares");
+    }
+
+    /// a shadow that reaches over the left and top edge is the same as in a bigger picture: no darker line in it
+    #[test]
+    fn shadow_over_the_edge_has_no_seam() {
+        let s = Shape { kind: Kind::Arrow { a: (80.0, 70.0), b: (220.0, 190.0) }, color: [255, 0, 0, 255], size: 4.0, fill: false, shadow: true };
+        let draw = |area: IR| {
+            let mut pm = Pixmap::new(area.w as u32, area.h as u32).unwrap();
+            draw_soft_shadow(&s, area, &mut pm.as_mut());
+            pm
+        };
+        let whole = draw(IR { x: 0, y: 0, w: 300, h: 260 });
+        for (x, y) in [(54, 45), (90, 80), (117, 108), (130, 60), (60, 120)] {
+            let part = draw(IR { x, y, w: 160, h: 120 });
+            let same = whole.clone_rect(tiny_skia::IntRect::from_xywh(x, y, 160, 120).unwrap()).unwrap();
+            assert!(part.data() == same.data(), "cut at {x}, {y}");
+        }
+    }
+
     #[test]
     fn blur_alpha_matches_blur_px() {
         // a black anti-aliased stroke with transparent around it: alpha-only blur == the 4-channel blur

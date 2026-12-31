@@ -47,7 +47,7 @@ fn lock_at(p: &std::path::Path) -> Result<Option<std::fs::File>, ()> {
 mod tests {
     #[test]
     fn only_one_lasso_holds_the_lock() {
-        // B5: two Lassos started at the same moment - only one may become the running one
+        // two Lassos started at the same moment - only one may become the running one
         let p = std::env::temp_dir().join(format!("lasso-lock-test-{}", std::process::id()));
         let first = super::lock_at(&p).unwrap();
         assert!(first.is_some());

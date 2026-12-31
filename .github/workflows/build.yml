@@ -26,10 +26,13 @@ env:
   RELEASE_TAG: ${{ github.ref_name == 'beta' && 'beta' || github.ref_name == 'dev' && 'dev' || 'latest' }}
   # Tauri's CLI pinned to one exact version (the NSIS packer + the update signer): an unpinned "@2" would run whatever
   # was published last, next to the signing key
-  TAURI_CLI: "@tauri-apps/cli@2.12.4"
+  TAURI_CLI: "@tauri-apps/cli@2.13.1"
+  # Google Drive in the backup signs in with Echo's Google login; its secret comes from this repo secret (build.rs).
+  # Missing = the build still works, with rclone's own Google login.
+  LASSO_GDRIVE_SECRET: ${{ secrets.LASSO_GDRIVE_SECRET }}
 jobs:
   windows:
-    if: github.repository == 'Resister0/lasso'
+    if: (github.repository == 'Resister0/lasso' || github.repository == 'sonela-app/lasso')
     runs-on: windows-latest
     env:
       # only WHETHER signing is set up - the secrets themselves go to the signing steps alone, never into the job
@@ -151,7 +154,7 @@ jobs:
           if-no-files-found: warn
 
   linux:
-    if: github.repository == 'Resister0/lasso'
+    if: (github.repository == 'Resister0/lasso' || github.repository == 'sonela-app/lasso')
     # Ubuntu 22.04 = older system libraries, so the build also runs on newer distros (Fedora / Nobara, Arch, Ubuntu 24...)
     runs-on: ubuntu-22.04
     env:
@@ -224,6 +227,9 @@ jobs:
           echo "c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d  $T/linuxdeploy" | sha256sum -c -
           curl -fsSL --retry 3 -o "$T/appimagetool" https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
           echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  $T/appimagetool" | sha256sum -c -
+          # the front part of the AppImage: without --runtime-file appimagetool fetches the "continuous" one, which changes too
+          curl -fsSL --retry 3 -o "$T/runtime" https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          echo "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  $T/runtime" | sha256sum -c -
           chmod +x "$T/linuxdeploy" "$T/appimagetool"
           # the id = Lasso's Wayland app_id / X11 class (src/desktop.rs APP_ID): desktop file + icon must have exactly
           # that name, or KDE / GNOME show no icon
@@ -240,7 +246,7 @@ jobs:
           readelf -d AppDir/usr/lib/libxkbcommon-x11.so.0 | grep -q 'RUNPATH.*\$ORIGIN' || { echo 'libxkbcommon-x11 has no $ORIGIN RUNPATH'; exit 1; }
           if ldd AppDir/usr/lib/libxkbcommon-x11.so.0 | grep 'not found'; then echo "bundled libxkbcommon-x11 misses libraries"; exit 1; fi
           ls AppDir/usr/lib; du -sh AppDir
-          ARCH=x86_64 "$T/appimagetool" --no-appstream -u "$INFO" AppDir Lasso-x86_64.AppImage
+          ARCH=x86_64 "$T/appimagetool" --no-appstream --runtime-file "$T/runtime" -u "$INFO" AppDir Lasso-x86_64.AppImage
           chmod +x Lasso-x86_64.AppImage
           # read the update information - don't RUN the AppImage (it would start Lasso on a runner without a display)
           objcopy --dump-section .upd_info="$T/upd_info" Lasso-x86_64.AppImage /dev/null
@@ -272,16 +278,86 @@ jobs:
             Lasso-x86_64.AppImage.zsync
           if-no-files-found: warn
 
+  # The finished files are checked before anybody gets them (23 Dec 2026, the same as Echo's): a release can be green
+  # while the signing failed, and an unsigned update is one nobody's Lasso installs.
+  smoke-windows:
+    needs: [windows]
+    if: (github.repository == 'Resister0/lasso' || github.repository == 'sonela-app/lasso')
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows
+          path: out
+      - name: Signed (Authenticode) - the installer and the portable copy
+        shell: pwsh
+        run: |
+          Expand-Archive out/Lasso-Windows.zip -DestinationPath out/portable
+          $bad = 0
+          foreach ($f in @("out/Lasso-Setup.exe", "out/portable/Lasso/lasso.exe")) {
+            $s = Get-AuthenticodeSignature $f
+            Write-Host "$f : $($s.Status)"
+            if ($s.Status -ne "Valid") { Write-Host "::error::$f is not validly signed ($($s.Status))"; $bad = 1 }
+          }
+          exit $bad
+      - name: The update signatures (.sig) match
+        shell: bash
+        env:
+          UPDATE_PUBKEY: ${{ vars.LASSO_UPDATE_PUBKEY }}
+        run: |
+          choco install minisign -y --no-progress >/dev/null 2>&1 || true
+          bash ci/check-sig.sh out/Lasso-Setup.exe
+          bash ci/check-sig.sh out/Lasso-Windows.zip
+
+  smoke-linux:
+    needs: [linux]
+    if: (github.repository == 'Resister0/lasso' || github.repository == 'sonela-app/lasso')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: linux
+          path: out
+      - name: The update signature (.sig) matches the AppImage
+        env:
+          UPDATE_PUBKEY: ${{ vars.LASSO_UPDATE_PUBKEY }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq minisign >/dev/null 2>&1 || true
+          bash ci/check-sig.sh out/Lasso-x86_64.AppImage
+      - name: The AppImage starts (no real screen, a scratch home)
+        # only a warning until it was seen to work on this machine; then "warning" below becomes "error" with an exit 1
+        run: |
+          sudo apt-get install -y -qq xvfb xauth dbus-x11 libegl1 libgl1 libxkbcommon-x11-0 libfontconfig1 libxcursor1 libxi6 libxrandr2 >/dev/null || true
+          chmod +x out/Lasso-x86_64.AppImage
+          H=$(mktemp -d); mkdir -m 700 "$H/run"
+          set +e
+          HOME=$H XDG_CONFIG_HOME=$H/.config XDG_DATA_HOME=$H/.local/share XDG_CACHE_HOME=$H/.cache XDG_RUNTIME_DIR=$H/run \
+            LASSO_HOME=$H/lasso APPIMAGE_EXTRACT_AND_RUN=1 \
+            timeout 20 xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- out/Lasso-x86_64.AppImage > $H/out.txt 2>&1
+          rc=$?
+          set -e
+          # 124 = still running after 20 s (timeout stopped it) = it started; 0 = it quit cleanly
+          echo "exit code $rc"; tail -n 30 $H/out.txt
+          if [ "$rc" != 124 ] && [ "$rc" != 0 ]; then echo "::warning::the AppImage stopped by itself (exit $rc)"; fi
+
   release:
-    # publishes whatever built (one OS failing doesn't block the other)
-    needs: [windows, linux]
-    if: always() && (needs.windows.result == 'success' || needs.linux.result == 'success')
+    # publishes whatever built AND passed its check (one OS failing doesn't block the other)
+    needs: [windows, linux, smoke-windows, smoke-linux]
+    if: always() && ((needs.windows.result == 'success' && needs.smoke-windows.result == 'success') || (needs.linux.result == 'success' && needs.smoke-linux.result == 'success'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: out
+      - name: Leave out an OS whose check failed
+        run: |
+          if [ "${{ needs.smoke-windows.result }}" != "success" ]; then echo "::warning::no Windows files in this release (check: ${{ needs.smoke-windows.result }})"; rm -rf out/windows; fi
+          if [ "${{ needs.smoke-linux.result }}" != "success" ]; then echo "::warning::no Linux files in this release (check: ${{ needs.smoke-linux.result }})"; rm -rf out/linux; fi
       - name: Publish as the channel's release ("latest" = stable, "beta", "dev")
         env:
           GH_TOKEN: ${{ github.token }}
@@ -318,3 +394,17 @@ jobs:
           $CHANNEL build - Lasso copies set to the $CHANNEL update channel (Settings > About > Updates) get it as an update. Everyone else: download the normal version from sonela.app/lasso.
           Windows build: ${{ needs.windows.result }} / Linux build: ${{ needs.linux.result }}"
           fi
+      - name: Announce on Discord
+        # 24 Nov 2026: stable releases are posted in the Echo Discord's #updates too, like Echo's own. Secret
+        # DISCORD_WEBHOOK = a webhook of that channel named "Sonela Lasso" with Lasso's icon (Discord shows that name and
+        # picture); not set -> skipped. Beta / dev and "#" internal builds are never posted. Never fails the release.
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+        run: |
+          [ -n "$DISCORD_WEBHOOK" ] || { echo "DISCORD_WEBHOOK not set - skipping"; exit 0; }
+          [ "$CHANNEL" = "stable" ] || { echo "$CHANNEL build - no Discord post"; exit 0; }
+          V=$(cat ci/version.txt 2>/dev/null | tr -d ' \r\n'); msg=$(git log -1 --pretty=%s)
+          case "$msg" in "#"*) echo "internal build - no Discord post"; exit 0 ;; esac
+          jq -n --arg v "$V" --arg m "$msg" '{embeds: [{title: ("Lasso " + $v + " is out"), url: "https://sonela.app/lasso", color: 1352587,
+            description: ($m + "\n\nLasso updates itself. New here? https://sonela.app/lasso")}]}' > discord.json
+          curl -sS -f -X POST -H "Content-Type: application/json" --data @discord.json "$DISCORD_WEBHOOK" || echo "::warning::Discord post failed"

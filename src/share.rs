@@ -1,7 +1,7 @@
 //! Share links (Ctrl+L / Enter = link / the Link button) - `sonela.app/s/<id>` (notes `LASSO_SHARE_PLAN.md`).
 //!
 //! A SWITCH: config `share_on` (on by default since 21 Nov 2026, the server part is live). No account = a device key
-//! (`token_or_device`, links last a year at most); signed in = the Echo Cloud account. Off = nothing
+//! (`device_token`, links last a year at most); signed in = the Echo Cloud account. Off = nothing
 //! here talks to a server. On = before every upload or sign-in Lasso asks `GET /health` whether the server
 //! knows Lasso (`"lasso": 1`); an older server = "needs the Sonela server update first", nothing uploaded.
 //!
@@ -15,6 +15,7 @@
 //! block, so call them from a worker thread.
 
 mod api;
+pub mod backup;
 #[cfg(target_os = "linux")]
 mod keyring_linux;
 mod net;
@@ -161,7 +162,8 @@ struct Job {
 /// The whole share, blocking: ready? -> upload link -> PUT -> /share -> remembered. The same capture again
 /// reuses its path, so its link shows the new picture. Ok((link, true)) = an existing link was updated.
 fn run(http: &dyn Http, base: &str, st: &Store, job: Job, default_days: u32) -> Result<(Shared, bool), Fail> {
-    let token = token_or_device(http, base, st)?;
+    let made_by = st.get(&job.capture, job.now).map(|p| p.by).unwrap_or_default();
+    let (token, who) = session(http, base, st, &made_by)?;
     let api = Api { base: base.to_string(), token, http };
     let res = (|| {
         api.ready()?;
@@ -211,13 +213,14 @@ fn run(http: &dyn Http, base: &str, st: &Store, job: Job, default_days: u32) -> 
             updated: job.now,
             w: job.w,
             h: job.h,
+            by: who.clone(),
         };
         if let Err(e) = st.put(s.clone(), job.now) {
             crate::log::line("share", &format!("couldn't remember the link: {e}"));
         }
         Ok((s, prev.is_some()))
     })();
-    signed_out_check(st, &res);
+    signed_out_check(st, &res, &who);
     res
 }
 
@@ -231,13 +234,29 @@ fn token_of(st: &Store) -> Result<String, Fail> {
     Ok(t)
 }
 
-/// The account's token, or (no account - 21 Nov 2026: links without signing in) this PC's device session: the device
+/// `Shared::by` of a link made without an account
+const DEVICE: &str = "device";
+/// `Shared::by` of a link made by this account. Not the address itself: the links stay listed after signing out
+fn mark(email: &str) -> String {
+    format!("account-{:016x}", fnv(email))
+}
+
+/// The session a link belongs to, and whose it is. A link made without an account stays with this PC's device session
+/// after signing in: "Stop sharing" asked the account, which has no such link, and the picture stayed online while Lasso
+/// called the link dead (23 Dec 2026). Every other link, and a new one: the account, or the device session without one.
+fn session(http: &dyn Http, base: &str, st: &Store, made_by: &str) -> Result<(String, String), Fail> {
+    if made_by != DEVICE {
+        if let (Ok(t), Some(a)) = (token_of(st), st.account()) {
+            return Ok((t, mark(&a.email)));
+        }
+    }
+    device_token(http, base, st).map(|t| (t, DEVICE.to_string()))
+}
+
+/// Without an account (21 Nov 2026: links without signing in) this PC's device session: the device
 /// key is made once (32 random bytes), the server turns it into a session; the session is kept and asked again when
 /// the server says it ended. The same key always gets the same hidden device account, so its links stay its own.
-fn token_or_device(http: &dyn Http, base: &str, st: &Store) -> Result<String, Fail> {
-    if let Ok(t) = token_of(st) {
-        return Ok(t);
-    }
+fn device_token(http: &dyn Http, base: &str, st: &Store) -> Result<String, Fail> {
     let (mut key, token) = st.device();
     if !token.is_empty() {
         return Ok(token);
@@ -255,9 +274,9 @@ fn token_or_device(http: &dyn Http, base: &str, st: &Store) -> Result<String, Fa
 
 /// The server said the sign-in ended: forget it here too (signed in: the next press asks to sign in; device: the next
 /// press gets a new device session with the same key)
-fn signed_out_check<T>(st: &Store, r: &Result<T, Fail>) {
+fn signed_out_check<T>(st: &Store, r: &Result<T, Fail>, who: &str) {
     if matches!(r, Err(Fail::SignedOut)) {
-        if let Some(a) = st.account() {
+        if let Some(a) = st.account().filter(|_| who != DEVICE) {
             secret::forget(&a.token);
             st.clear_account();
         } else {
@@ -273,7 +292,7 @@ pub fn start(pic: Arc<Pic>, id: String, cfg: &Config) {
     share(pic, id, cfg, true);
 }
 
-/// UI: the same without the privacy check (the overlay already asked "Found ... - blur them?" and the user said Share)
+/// UI: the same without the privacy check (the overlay already asked "Found ... - blur them?" and you said Share)
 #[allow(dead_code)]
 pub fn start_checked(pic: Arc<Pic>, id: String, cfg: &Config) {
     share(pic, id, cfg, false);
@@ -484,12 +503,10 @@ pub fn file_key(path: &std::path::Path) -> String {
     let s = path.to_string_lossy();
     // Windows paths ignore case: C:\Pics\A.png and c:\pics\a.png are one file
     let s = if cfg!(windows) { s.to_lowercase() } else { s.to_string() };
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in s.bytes() {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("file-{h:016x}")
+    format!("file-{:016x}", fnv(&s))
+}
+fn fnv(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3))
 }
 
 /// UI: the working link of a capture (Library link icon, "Copy link")
@@ -506,20 +523,37 @@ pub fn shared_captures() -> HashSet<String> {
 
 fn stop_with(http: &dyn Http, base: &str, st: &Store, capture: &str, now: i64) -> Result<(), Fail> {
     let Some(s) = st.get(capture, now) else { return Ok(()) };
-    let api = Api { base: base.to_string(), token: token_or_device(http, base, st)?, http };
-    let r = api.remove(&s.path);
-    signed_out_check(st, &r);
-    r?;
+    // a link from before Lasso kept who made it: the account first, then this PC's device session
+    let mut asked = vec![s.by.as_str()];
+    if s.by.is_empty() && st.account().is_some() && !st.device().0.is_empty() {
+        asked.push(DEVICE);
+    }
+    let (mut gone, mut its_own) = (0, false);
+    for by in asked {
+        let (token, who) = session(http, base, st, by)?;
+        let r = Api { base: base.to_string(), token, http }.remove(&s.path);
+        signed_out_check(st, &r, &who);
+        gone = r?;
+        its_own = who == s.by || (s.by.is_empty() && st.account().is_some());
+        if gone > 0 {
+            break;
+        }
+    }
+    // nothing stopped: its own account no longer has it = the link is gone already; anybody else's answer says nothing
+    if gone == 0 && !its_own {
+        return Err(Fail::Msg("This link was made with another account. Sign in with that one to stop it".into()));
+    }
     st.remove(&s.id, now).map_err(Fail::Msg)
 }
 
 fn expiry_with(http: &dyn Http, base: &str, st: &Store, capture: &str, days: u32, now: i64) -> Result<Shared, Fail> {
     let s = st.get(capture, now).ok_or_else(|| Fail::Msg("This capture has no link".into()))?;
-    let api = Api { base: base.to_string(), token: token_or_device(http, base, st)?, http };
+    let (token, who) = session(http, base, st, &s.by)?;
+    let api = Api { base: base.to_string(), token, http };
     let r = api.link(&s.path, &LinkReq { days, once: s.once, w: s.w, h: s.h, title: String::new() });
-    signed_out_check(st, &r);
+    signed_out_check(st, &r, &who);
     let l = r?;
-    let n = Shared { url: l.url, id: l.id, expires: l.expires, days, updated: now, ..s };
+    let n = Shared { url: l.url, id: l.id, expires: l.expires, days, updated: now, by: who, ..s };
     st.put(n.clone(), now).map_err(Fail::Msg)?;
     Ok(n)
 }

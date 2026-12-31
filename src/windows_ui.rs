@@ -5,7 +5,7 @@ use crate::app::OutInfo;
 use crate::config::Config;
 use crate::keys;
 use crate::library;
-use crate::{HkRow, KeyBind, LassoWindow, LibGroup, LibItem, ToolToggle, LL, SS, T};
+use crate::{FormField, HkRow, KeyBind, LassoWindow, LibGroup, LibItem, PlaceRow, TidyRow, TidySec, ToolToggle, LL, LT, SS, T};
 use slint::winit_030::{winit, WinitWindowAccessor};
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use std::cell::RefCell;
@@ -51,7 +51,7 @@ pub fn place_at(w: &slint::Window, pos: (i32, i32), size: (i32, i32)) {
 
 /// After the desktop took over a move / resize it never sends the button release: give Slint one so the title bar /
 /// edge lets go. AFTER the current mouse event (inside it, Slint took the grab back once the callback returned, and
-/// from then on any drag anywhere in the window moved / resized it again - the user, 20 Nov 2026).
+/// from then on any drag anywhere in the window moved / resized it again - 20 Nov 2026).
 fn end_grab<C: ComponentHandle + 'static>(c: &C) {
     #[cfg(not(windows))]
     {
@@ -131,7 +131,7 @@ fn apply_theme(t: &T, cfg: &Config) {
     t.set_dim(col(p.dim));
 }
 
-/// The theme cards for Settings > General > Look (Echo's / Aimdot's grid)
+/// The theme cards for Settings > Appearance > Look (Echo's / Aimdot's grid)
 fn theme_cards(c: &Config) -> ModelRc<crate::ThemeCard> {
     let cur = c.theme_id();
     let dark = crate::platform_theme_dark();
@@ -147,7 +147,7 @@ fn theme_cards(c: &Config) -> ModelRc<crate::ThemeCard> {
 }
 
 /// The window says it's Lasso (Wayland app_id = the .desktop file's name): KDE's alt-tab / task bar then show Lasso's
-/// icon and name, not a blank one (21 Nov 2026: "there's no Lasso icon in alt tab")
+/// icon and name, not a blank one (21 Nov 2026: alt-tab showed no Lasso icon)
 fn set_app_id() {
     #[cfg(target_os = "linux")]
     let _ = slint::set_xdg_app_id(crate::desktop::APP_ID);
@@ -180,6 +180,7 @@ fn fill_settings(w: &LassoWindow, listening: &str) {
         _ => 0,
     });
     w.global::<SS>().set_always_copy(c.on("always_copy"));
+    w.global::<SS>().set_quit_after(c.on("quit_after"));
     w.global::<SS>().set_save_dir(sh(crate::util::scrub_home(&c.save_dir().to_string_lossy())));
     w.global::<SS>().set_name_pattern(sh(c.get("name_pattern")));
     w.global::<SS>().set_name_example(sh(format!("{}.png", crate::util::name_from_pattern(c.get("name_pattern"), "Lasso"))));
@@ -187,6 +188,11 @@ fn fill_settings(w: &LassoWindow, listening: &str) {
         "jpg" | "jpeg" => 1,
         "webp" => 2,
         _ => 0,
+    });
+    w.global::<SS>().set_colour_format(match crate::colour::Fmt::from_cfg(c.get("colour_format")) {
+        crate::colour::Fmt::Hex => 0,
+        crate::colour::Fmt::Rgb => 1,
+        crate::colour::Fmt::Hsl => 2,
     });
     w.global::<SS>().set_fits_discord(c.on("fits_discord"));
     w.global::<SS>().set_echo_shots(c.on("echo_shots"));
@@ -196,8 +202,28 @@ fn fill_settings(w: &LassoWindow, listening: &str) {
     w.global::<SS>().set_ui_accent(sh(c.get("ui_accent")));
     w.global::<SS>().set_ui_bg(sh(c.get("ui_bg")));
     w.global::<SS>().set_sounds(c.on("sounds"));
+    w.global::<SS>().set_steam_shots(c.on("steam_shots"));
+    w.global::<SS>().set_steam_note(sh(match crate::gamepics::steam_roots().first() {
+        Some(r) => format!("found Steam: {} - shown by game", crate::util::scrub_home(&r.to_string_lossy())),
+        None => "Steam isn't installed on this PC (or not where it usually is)".to_string(),
+    }));
+    let dirs: Vec<SharedString> = crate::gamepics::dirs(&c).iter().map(|d| sh(crate::util::scrub_home(&d.to_string_lossy()))).collect();
+    w.global::<SS>().set_game_dirs(ModelRc::new(VecModel::from(dirs)));
+    w.global::<SS>().set_backup_captures(c.on("backup_captures"));
+    w.global::<SS>().set_backup_games(c.on("backup_games"));
+    // the worker's line only while a switch is on (an old "Paused: ..." means nothing once it's off)
+    let bon = c.on("backup_captures") || c.on("backup_games");
+    let bst = crate::share::backup::status();
+    w.global::<SS>().set_backup_status(sh(if !bon { String::new() } else if bst.is_empty() { "Starts in a moment...".to_string() } else { bst }));
+    w.global::<SS>().set_backup_count(crate::share::backup::count() as i32);
+    w.global::<SS>().set_backup_ec(c.on("backup_ec"));
+    fill_places(w, &c);
+    let kinds: Vec<ToolToggle> = crate::clouds::KINDS.iter().map(|(id, n)| ToolToggle { id: sh(id.to_string()), name: sh(n.to_string()), on: false }).collect();
+    w.global::<SS>().set_place_kinds(ModelRc::new(VecModel::from(kinds)));
     w.global::<SS>().set_autostart(c.on("autostart"));
     w.global::<SS>().set_delay(c.num("delay") as i32);
+    w.global::<SS>().set_ui_scale(crate::uiscale::pick());
+    w.global::<SS>().set_ui_scale_hint(sh(crate::uiscale::hint()));
     w.global::<SS>().set_pointer(c.on("pointer"));
     w.global::<SS>().set_full_mode(match c.get("full_mode") {
         "all" => 1,
@@ -269,7 +295,7 @@ fn fill_settings(w: &LassoWindow, listening: &str) {
         .map(|t| ToolToggle { id: sh(t.id()), name: sh(t.name()), on: !hidden.contains(&t.id()) })
         .collect();
     w.global::<SS>().set_tool_toggles(ModelRc::new(VecModel::from(tt)));
-    w.global::<SS>().set_folder_note(sh(format!("Captures are kept in {} (never uploaded).", crate::util::scrub_home(&crate::paths::library_dir().to_string_lossy()))));
+    w.global::<SS>().set_folder_note(sh(format!("Captures are kept in {} - only uploaded when you share one or switch on the backup below.", crate::util::scrub_home(&crate::paths::library_dir().to_string_lossy()))));
 }
 
 thread_local! {
@@ -285,8 +311,8 @@ fn share_act(w: &LassoWindow, a: &str) {
                 w.global::<SS>().set_share_busy(false);
                 w.global::<SS>().set_share_msg(sh(msg));
                 if let Some(c) = code_step {
-                    // the code step / signed in / out: the box is empty again (the user, 22 Nov 2026: "code sent,
-                    // input it... where?" - it still held the email)
+                    // the code step / signed in / out: the box is empty again (22 Nov 2026: after
+                    // "code sent" it still held the email)
                     if c != w.global::<SS>().get_share_code_step() || !c {
                         w.global::<SS>().set_share_input(sh(""));
                     }
@@ -326,6 +352,11 @@ fn share_act(w: &LassoWindow, a: &str) {
     }
 }
 
+/// where "Add a folder" starts: the home folder
+fn dirs_home() -> std::path::PathBuf {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(std::path::PathBuf::from).unwrap_or_default()
+}
+
 fn set_key(k: &str, v: &str) {
     let mut c = Config::load();
     if let Some(tool) = k.strip_prefix("tool.") {
@@ -351,7 +382,7 @@ fn set_key(k: &str, v: &str) {
     tell("reload");
 }
 
-/// Settings > About > Updates (src/update.rs fills it; keep the Updater as long as the window)
+/// Settings > Updates (src/update.rs fills it; keep the Updater as long as the window)
 fn settings_updater(w: &LassoWindow) -> std::sync::Arc<crate::update::Updater> {
     let ww = w.as_weak();
     crate::update::start_window(std::sync::Arc::new(move |v: crate::update::View| {
@@ -394,6 +425,8 @@ pub fn window_main(view: i32) {
         let t = text.to_lowercase();
         q.to_lowercase().split_whitespace().all(|w| t.contains(w))
     });
+    crate::uiscale::install(&w);
+    crate::glide::install(&w);
     setup_settings(&w);
     let _timer = setup_library(&w);
     let _ = w.run();
@@ -412,11 +445,19 @@ fn setup_settings(w: &LassoWindow) {
         };
         w.global::<SS>().set_sec(sh(sec.to_string()));
     }
+    // the tray's "Update to Lasso X": open at Updates, so the install is seen (26 Nov 2026)
+    if crate::update::install_asked() {
+        w.global::<SS>().set_sec(sh("updates".to_string()));
+    }
     fill_settings(w, "");
+    backup_watch(w);
     let upd = settings_updater(w);
     let ww = w.as_weak();
     w.global::<SS>().on_set(move |k, v| {
         set_key(&k, &v);
+        if k.as_str() == "ui_scale" {
+            crate::uiscale::changed(v.parse().unwrap_or(0));
+        }
         if matches!(k.as_str(), "accent" | "theme" | "ui_accent" | "ui_bg") {
             if let Some(w) = ww.upgrade() {
                 apply_theme(&w.global::<T>(), &Config::load());
@@ -445,7 +486,7 @@ fn setup_settings(w: &LassoWindow) {
         if ev.key.starts_with("Shift") || ev.key.starts_with("Control") || ev.key.starts_with("Alt") {
             return true;
         }
-        // Esc / Backspace / Delete = no key (the user, 20 Nov 2026: "can't press Esc on a keybind to unbind it")
+        // Esc / Backspace / Delete = no key (20 Nov 2026: there was no way to clear a key)
         let clear = (ev.is("Escape") || ev.is("BackSpace") || ev.is("Delete")) && !ctrl && !alt;
         let combo = if clear {
             String::new()
@@ -508,6 +549,100 @@ fn setup_settings(w: &LassoWindow) {
                             }
                         });
                     }
+                });
+            }
+            "game-dir-add" => {
+                let start = dirs_home();
+                let w2 = w.as_weak();
+                std::thread::spawn(move || {
+                    if let Some(p) = crate::dialogs::pick(false, "A folder with game screenshots", "<folder>", &start) {
+                        let p = p.to_string_lossy().to_string();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let c = Config::load();
+                            let mut v: Vec<String> = crate::gamepics::dirs(&c).iter().map(|d| d.to_string_lossy().to_string()).collect();
+                            if !v.contains(&p) {
+                                v.push(p);
+                            }
+                            set_key("game_dirs", &v.join("|"));
+                            if let Some(w) = w2.upgrade() {
+                                fill_settings(&w, "");
+                            }
+                        });
+                    }
+                });
+            }
+            m if m.starts_with("game-dir-remove:") => {
+                let i: usize = m["game-dir-remove:".len()..].parse().unwrap_or(usize::MAX);
+                let c = Config::load();
+                let mut v: Vec<String> = crate::gamepics::dirs(&c).iter().map(|d| d.to_string_lossy().to_string()).collect();
+                if i < v.len() {
+                    v.remove(i);
+                    set_key("game_dirs", &v.join("|"));
+                    fill_settings(&w, "");
+                }
+            }
+            m if m.starts_with("place-add:") => place_form(&w, &m["place-add:".len()..]),
+            "place-cancel" => {
+                w.global::<SS>().set_place_adding(SharedString::new());
+                w.global::<SS>().set_place_msg(SharedString::new());
+            }
+            "place-connect" => {
+                let ss = w.global::<SS>();
+                let kind = ss.get_place_adding().to_string();
+                let vals = [ss.get_pf0(), ss.get_pf1(), ss.get_pf2(), ss.get_pf3(), ss.get_pf4()];
+                let keys = crate::clouds::fields(&kind);
+                let vals: Vec<(String, String)> = keys.iter().zip(vals.iter()).map(|(f, v)| (f.0.to_string(), v.to_string())).collect();
+                place_connect(&w, kind, vals);
+            }
+            m if m.starts_with("place-on:") => {
+                let mut it = m["place-on:".len()..].split(':');
+                if let (Some(Ok(id)), Some(v)) = (it.next().map(|x| x.parse::<u32>()), it.next()) {
+                    let _ = crate::clouds::Rc::list_only().set_on(id, v == "1");
+                    tell("reload");
+                    fill_settings(&w, "");
+                }
+            }
+            m if m.starts_with("place-remove:") => {
+                if let Ok(id) = m["place-remove:".len()..].parse::<u32>() {
+                    let w2 = w.as_weak();
+                    std::thread::spawn(move || {
+                        // its login goes too (rclone is there: it was used to add the place)
+                        let r = match crate::clouds::Rc::app() {
+                            Ok(rc) => rc.remove(id),
+                            Err(_) => crate::clouds::Rc::list_only().remove_from_list(id),
+                        };
+                        crate::share::backup::forget_place(id);
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(w) = w2.upgrade() {
+                                w.global::<SS>().set_place_msg(sh(match r {
+                                    Ok(()) => "Removed. The pictures already there stay.".to_string(),
+                                    Err(e) => format!("Couldn't remove it: {e}"),
+                                }));
+                                tell("reload");
+                                fill_settings(&w, "");
+                            }
+                        });
+                    });
+                }
+            }
+            "backup-delete" => {
+                // Echo Cloud off first: the always-running Lasso's next round must not upload it all again
+                set_key("backup_ec", "0");
+                fill_settings(&w, "");
+                w.global::<SS>().set_backup_status(sh("Deleting the backup from Echo Cloud...".to_string()));
+                let w2 = w.as_weak();
+                std::thread::spawn(move || {
+                    let r = crate::share::backup::delete_all(&Config::load());
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(w) = w2.upgrade() {
+                            fill_settings(&w, "");
+                            let msg = match r {
+                                Ok(n) => format!("Deleted {n} pictures from Echo Cloud"),
+                                Err(e) => format!("Couldn't delete the backup: {e}"),
+                            };
+                            w.global::<SS>().set_backup_status(sh(msg));
+                        }
+                    });
                 });
             }
             "open-folder" => {
@@ -585,6 +720,10 @@ struct Lib {
     thumbs: std::collections::HashMap<String, Image>,
     query: String,
     by_app: bool,
+    /// the drag-select box while it is out (src/band.rs)
+    band: crate::band::Band,
+    /// what Ctrl+Z puts back (src/undo.rs)
+    undo: crate::undo::Undo,
 }
 
 /// Does the item match every word of the search (text in the picture, app, file name)?
@@ -677,6 +816,8 @@ fn fill_library(w: &LassoWindow, lib: &Lib) {
 
 thread_local! {
     static LIB: RefCell<Option<Rc<RefCell<Lib>>>> = const { RefCell::new(None) };
+    /// the Library's last open (picture, time): a double-click must not open it twice
+    static LAST_OPEN: RefCell<Option<(String, std::time::Instant)>> = const { RefCell::new(None) };
 }
 
 /// Changes the shown tiles in place (selection, thumbnails): rebuilding the model would make new tiles under the
@@ -735,8 +876,7 @@ fn load_thumbs(w: &LassoWindow, items: Vec<(String, std::path::PathBuf, bool)>) 
                     p => p,
                 }
             } else {
-                let stamp = std::fs::metadata(&path).ok().map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0))).unwrap_or((0, 0));
-                let cp = cache.join(format!("{:x}.png", fnv(&format!("{key}|{}|{}|tile", stamp.0, stamp.1))));
+                let cp = tile_cache(&cache, &key, &path);
                 match std::fs::read(&cp).ok().and_then(|b| crate::export::decode(&b).ok()) {
                     Some(p) => Some(p),
                     None => {
@@ -770,6 +910,12 @@ fn load_thumbs(w: &LassoWindow, items: Vec<(String, std::path::PathBuf, bool)>) 
             }
         }
     });
+}
+
+/// a save-folder picture's cached tile thumbnail (in the library's .thumbs folder; made again when the file changes)
+fn tile_cache(cache: &std::path::Path, key: &str, path: &std::path::Path) -> std::path::PathBuf {
+    let stamp = std::fs::metadata(path).ok().map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0))).unwrap_or((0, 0));
+    cache.join(format!("{:x}.png", fnv(&format!("{key}|{}|{}|tile", stamp.0, stamp.1))))
 }
 
 fn fnv(s: &str) -> u64 {
@@ -836,14 +982,178 @@ fn finished_file(key: &str, lib: bool) -> Option<std::path::PathBuf> {
 /// To the trash: a capture together with the files it was saved as (else they'd come back as "saved pictures"
 /// tiles and the delete would look like it failed). Never the user's OWN file a capture was opened from, even when
 /// it was edited in place (review D3). Returns how many things went. A shared capture: `delete_keys` stops its link first.
-fn delete_item(key: &str, is_lib: bool) -> Result<usize, String> {
+/// Deletes one Library picture; Ok = what went to the trash and where (for Ctrl+Z)
+fn delete_item(key: &str, is_lib: bool) -> Result<Vec<crate::undo::Trashed>, String> {
     if !is_lib {
-        return library::trash(std::path::Path::new(key)).map(|_| 1);
+        return library::trash_to(std::path::Path::new(key)).map(|t| vec![t]);
     }
-    let n = library::delete_capture(key, &[])?;
+    let moved = library::delete_capture(key, &[])?;
     // the running Lasso: no late write brings it back, no Restore of it (review D4)
     tell(&format!("forget:{key}"));
-    Ok(n.max(1))
+    Ok(moved)
+}
+
+/// Remembers one delete for Ctrl+Z
+fn remember(lib: &Rc<RefCell<Lib>>, keys: Vec<(String, bool)>, moved: Vec<crate::undo::Trashed>) {
+    let ids = keys.iter().filter(|(_, l)| *l).map(|(k, _)| k.clone()).collect();
+    lib.borrow_mut().undo.push(crate::undo::Step { keys: keys.into_iter().map(|(k, _)| k).collect(), ids, moved });
+}
+
+/// Ctrl+Z: the last delete comes back out of the trash, selected
+fn undo_delete(w: &LassoWindow, lib: &Rc<RefCell<Lib>>) {
+    let step = lib.borrow_mut().undo.pop();
+    let Some(step) = step else {
+        lib_toast(w, "Nothing to undo");
+        return;
+    };
+    // first: the running Lasso and this window stop throwing away writes of these captures
+    for id in &step.ids {
+        library::unforget(id);
+        tell(&format!("unforget:{id}"));
+    }
+    let (n, err) = crate::undo::put_back_step(&step);
+    // Clean up's older saves are files without a Library key of their own
+    let pics = if step.keys.is_empty() { n } else { step.keys.len() };
+    lib_toast(
+        w,
+        &match (n, err) {
+            (0, Some(e)) => format!("Couldn't put it back: {e}"),
+            (_, Some(e)) => format!("Put back, but not everything: {e}"),
+            _ if pics == 1 => "Put back".to_string(),
+            _ => format!("Put back {pics} pictures"),
+        },
+    );
+    refresh(w, lib);
+    let mut l = lib.borrow_mut();
+    let shown: Vec<String> = l.items.iter().map(key_of).collect();
+    l.sel = step.keys.into_iter().filter(|k| shown.contains(k)).collect();
+    patch_tiles(w, &l);
+}
+
+/// The own backup places with what each one is doing ("Google Drive" / "you@... · 120 pictures backed up · last 14:02")
+fn fill_places(w: &LassoWindow, c: &Config) {
+    let on = c.on("backup_captures") || c.on("backup_games");
+    let rows: Vec<PlaceRow> = crate::clouds::Rc::list_only()
+        .places()
+        .iter()
+        .map(|p| {
+            let st = crate::share::backup::place_status(p.id);
+            let n = crate::share::backup::place_count(p.id);
+            let what = if !p.on {
+                "off".to_string()
+            } else if on && !st.is_empty() {
+                st
+            } else if n > 0 {
+                format!("{} there", crate::share::backup::pics(n))
+            } else if on {
+                "starts in a moment...".to_string()
+            } else {
+                "ready - switch on what to back up above".to_string()
+            };
+            PlaceRow { id: p.id as i32, name: sh(crate::clouds::kind_name(&p.kind).to_string()), sub: sh(format!("{} · {what}", crate::util::scrub_home(&p.label))), on: p.on }
+        })
+        .collect();
+    w.global::<SS>().set_places(ModelRc::new(VecModel::from(rows)));
+}
+
+/// "Add a place": the form for that kind (or, for a folder, the folder picker right away)
+fn place_form(w: &LassoWindow, kind: &str) {
+    let ss = w.global::<SS>();
+    if kind == "folder" {
+        let start = dirs_home();
+        let w2 = w.as_weak();
+        std::thread::spawn(move || {
+            if let Some(p) = crate::dialogs::pick(false, "A folder for the backup (a NAS, or your cloud's folder on this PC)", "<folder>", &start) {
+                let p = p.to_string_lossy().to_string();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = w2.upgrade() {
+                        place_connect(&w, "folder".into(), vec![("path".into(), p)]);
+                    }
+                });
+            }
+        });
+        return;
+    }
+    let f: Vec<FormField> = crate::clouds::fields(kind).iter().map(|(_, l, h, sec)| FormField { label: sh(l.to_string()), hint: sh(h.to_string()), secret: *sec }).collect();
+    ss.set_place_browser(f.is_empty());
+    ss.set_place_fields(ModelRc::new(VecModel::from(f)));
+    for set in [SS::set_pf0, SS::set_pf1, SS::set_pf2, SS::set_pf3, SS::set_pf4] {
+        set(&ss, SharedString::new());
+    }
+    ss.set_place_msg(SharedString::new());
+    ss.set_place_adding_name(sh(crate::clouds::kind_name(kind).to_string()));
+    ss.set_place_adding(sh(kind.to_string()));
+}
+
+/// Connect in a worker thread (rclone may be downloaded first, a browser sign-in waits for the user)
+fn place_connect(w: &LassoWindow, kind: String, vals: Vec<(String, String)>) {
+    let ss = w.global::<SS>();
+    if ss.get_place_busy() {
+        return;
+    }
+    ss.set_place_busy(true);
+    let first = !crate::clouds::rclone_ready();
+    ss.set_place_msg(sh(match (first, kind.as_str()) {
+        (true, _) => "Getting rclone first (the cloud tool Lasso uses, about 25 MB, only once)...".to_string(),
+        (_, "gdrive" | "pcloud") => "Sign in in your browser - Lasso waits here...".to_string(),
+        _ => "Connecting...".to_string(),
+    }));
+    let w2 = w.as_weak();
+    std::thread::spawn(move || {
+        let r = crate::clouds::Rc::app().and_then(|rc| {
+            if first && matches!(kind.as_str(), "gdrive" | "pcloud") {
+                let w3 = w2.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = w3.upgrade() {
+                        w.global::<SS>().set_place_msg(sh("Sign in in your browser - Lasso waits here...".to_string()));
+                    }
+                });
+            }
+            rc.connect(&kind, &vals)
+        });
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(w) = w2.upgrade() else { return };
+            let ss = w.global::<SS>();
+            ss.set_place_busy(false);
+            match r {
+                Ok(p) => {
+                    ss.set_place_adding(SharedString::new());
+                    ss.set_place_msg(sh(format!("Added {} - the backup goes there from now on.", crate::clouds::kind_name(&p.kind))));
+                    tell("reload");
+                }
+                Err(e) => ss.set_place_msg(sh(format!("Couldn't add it: {e}"))),
+            }
+            fill_settings(&w, "");
+        });
+    });
+}
+
+thread_local! {
+    static BACKUP_WATCH: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
+}
+
+/// Settings: the backup's status line follows the worker (it runs in the always-running Lasso) every 3 seconds
+fn backup_watch(w: &LassoWindow) {
+    let ww = w.as_weak();
+    let t = slint::Timer::default();
+    t.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(3), move || {
+        let Some(w) = ww.upgrade() else { return };
+        let ss = w.global::<SS>();
+        // off: nothing runs (and "Deleted N pictures" stays put)
+        if !ss.get_backup_captures() && !ss.get_backup_games() {
+            return;
+        }
+        let st = crate::share::backup::status();
+        if !st.is_empty() {
+            ss.set_backup_status(sh(st));
+        }
+        ss.set_backup_count(crate::share::backup::count() as i32);
+        // the own places' lines (not while the form is open: rebuilding the model would be harmless, but keep it calm)
+        if !ss.get_place_busy() {
+            fill_places(&w, &Config::load());
+        }
+    });
+    BACKUP_WATCH.with(|x| *x.borrow_mut() = Some(t));
 }
 
 thread_local! {
@@ -879,30 +1189,42 @@ fn watch_link(w: &LassoWindow, sk: String) {
 
 /// Delete from the Library (one or many). A shared capture's public link is stopped FIRST (network, own thread) and
 /// the capture goes only when that worked - else a "never" link would stay public with no way to stop it (review D1).
-fn delete_keys(w: &LassoWindow, lib: &Rc<RefCell<Lib>>, keys: Vec<(String, bool)>) {
+/// `also` = files the caller already moved to the trash (Clean up's older saves): one Ctrl+Z brings back both
+fn delete_keys(w: &LassoWindow, lib: &Rc<RefCell<Lib>>, keys: Vec<(String, bool)>, also: Vec<crate::undo::Trashed>) {
     // shared ones (captures and, since 24 Nov 2026, save-folder pictures): their link is stopped first
     let (shared, plain): (Vec<_>, Vec<_>) = keys.into_iter().partition(|(k, is_lib)| crate::share::link_of(&share_key(k, *is_lib)).is_some());
     let (mut n, mut with_saved, mut err) = (0, false, None);
+    let mut moved = also;
+    let mut gone = vec![];
     for (k, is_lib) in &plain {
         match delete_item(k, *is_lib) {
-            Ok(c) => {
+            Ok(m) => {
                 n += 1;
-                with_saved |= c > 1;
+                with_saved |= m.len() > 1;
+                moved.extend(m);
+                gone.push((k.clone(), *is_lib));
             }
             Err(e) => err = Some(e),
         }
     }
     if !plain.is_empty() {
-        lib_toast(
+        // Windows: something whose Recycle Bin record wasn't found can't come back - no promise then
+        let can = moved.iter().any(|t| t.at.is_some());
+        let undo = if can { " · Ctrl+Z puts it back" } else { "" };
+        lib_toast_long(
             w,
             &match (n, err) {
                 (0, Some(e)) => e,
-                (1, _) if with_saved => "Moved to the trash (with its saved picture)".into(),
-                (1, _) => "Moved to the trash".into(),
-                (n, _) => format!("Moved {n} to the trash"),
+                (1, _) if with_saved => format!("Moved to the trash (with its saved picture){undo}"),
+                (1, _) => format!("Moved to the trash{undo}"),
+                (n, _) => format!("Moved {n} to the trash{}", if can { " · Ctrl+Z puts them back" } else { "" }),
             },
+            can,
         );
+        remember(lib, gone, moved);
         refresh(w, lib);
+    } else if !moved.is_empty() {
+        remember(lib, vec![], moved);
     }
     if shared.is_empty() {
         return;
@@ -917,12 +1239,25 @@ fn delete_keys(w: &LassoWindow, lib: &Rc<RefCell<Lib>>, keys: Vec<(String, bool)
         let _ = slint::invoke_from_event_loop(move || {
             let mut fail = None;
             let mut done = 0;
+            let (mut gone, mut moved) = (vec![], vec![]);
             for (k, is_lib, r) in res {
                 match r {
-                    Ok(()) => done += delete_item(&k, is_lib).map(|_| 1).unwrap_or(0),
+                    Ok(()) => {
+                        if let Ok(m) = delete_item(&k, is_lib) {
+                            done += 1;
+                            moved.extend(m);
+                            gone.push((k, is_lib));
+                        }
+                    }
                     Err(e) => fail = Some(e),
                 }
             }
+            // put back without its link: the link was stopped on the server
+            LIB.with(|l| {
+                if let Some(l) = l.borrow().as_ref() {
+                    remember(l, gone, moved);
+                }
+            });
             LIB_WIN.with(|w| {
                 if let Some(w) = w.borrow().as_ref().and_then(|w| w.upgrade()) {
                     match fail {
@@ -941,9 +1276,21 @@ fn delete_keys(w: &LassoWindow, lib: &Rc<RefCell<Lib>>, keys: Vec<(String, bool)
 }
 
 fn lib_toast(w: &LassoWindow, t: &str) {
+    lib_toast_long(w, t, false);
+}
+
+/// `long` = a toast with a hint to read (Ctrl+Z) stays 5 s. An older toast's timer never hides a newer one.
+fn lib_toast_long(w: &LassoWindow, t: &str, long: bool) {
+    let n = TOAST_N.with(|c| {
+        c.set(c.get() + 1);
+        c.get()
+    });
     w.global::<LL>().set_toast(sh(t));
     let ww = w.as_weak();
-    slint::Timer::single_shot(std::time::Duration::from_millis(2200), move || {
+    slint::Timer::single_shot(std::time::Duration::from_millis(if long { 5000 } else { 2200 }), move || {
+        if TOAST_N.with(|c| c.get()) != n {
+            return;
+        }
         if let Some(w) = ww.upgrade() {
             w.global::<LL>().set_toast(sh(""));
         }
@@ -952,6 +1299,7 @@ fn lib_toast(w: &LassoWindow, t: &str) {
 
 thread_local! {
     static LIB_WIN: RefCell<Option<slint::Weak<LassoWindow>>> = const { RefCell::new(None) };
+    static TOAST_N: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// A drag with files is over the library (Wayland: wl_dnd.rs; Windows / X11: winit)
@@ -1002,13 +1350,17 @@ pub fn lib_dropped(paths: Vec<std::path::PathBuf>) {
 
 /// The Library page's setup; the returned timer (new captures show up) lives as long as the window
 fn setup_library(w: &LassoWindow) -> slint::Timer {
-    let lib = Rc::new(RefCell::new(Lib { items: vec![], sel: vec![], thumbs: Default::default(), query: String::new(), by_app: Config::load().get("library_group") == "app" }));
+    let lib = Rc::new(RefCell::new(Lib { items: vec![], sel: vec![], thumbs: Default::default(), query: String::new(), by_app: Config::load().get("library_group") == "app", band: Default::default(), undo: Default::default() }));
     LIB.with(|l| *l.borrow_mut() = Some(lib.clone()));
     LIB_WIN.with(|l| *l.borrow_mut() = Some(w.as_weak()));
     // drag and drop: winit has it on Windows / X11, Wayland needs wl_dnd.rs (started on the first window event)
     {
         use slint::winit_030::{winit::event::WindowEvent, EventResult};
         w.window().on_winit_window_event(|_win, ev| {
+            // the window's size on big screens and the mouse wheel's glide come first (uiscale.rs, glide.rs)
+            if let Some(r) = crate::uiscale::event(_win, ev).or_else(|| crate::glide::event(_win, ev)) {
+                return r;
+            }
             #[cfg(target_os = "linux")]
             crate::wl_dnd::start(_win);
             match ev {
@@ -1021,6 +1373,7 @@ fn setup_library(w: &LassoWindow) -> slint::Timer {
         });
     }
     refresh(w, &lib);
+    tidy_hook(w, &lib);
     let (ww, l2) = (w.as_weak(), lib.clone());
     w.global::<LL>().on_search(move |q| {
         if let Some(w) = ww.upgrade() {
@@ -1056,16 +1409,61 @@ fn setup_library(w: &LassoWindow) -> slint::Timer {
         }
         patch_tiles(&w, &l);
     });
+    // the drag-select box: the selection follows the box while it's out
+    let (ww, l2) = (w.as_weak(), lib.clone());
+    w.global::<LL>().on_band_start(move |add| {
+        let Some(w) = ww.upgrade() else { return };
+        let mut l = l2.borrow_mut();
+        let cur = l.sel.clone();
+        l.band.start(&cur, add);
+        l.sel = l.band.selection();
+        patch_tiles(&w, &l);
+    });
+    let (ww, l2) = (w.as_weak(), lib.clone());
+    w.global::<LL>().on_band(move |key, inside| {
+        let Some(w) = ww.upgrade() else { return };
+        let mut l = l2.borrow_mut();
+        if l.band.touch(&key, inside) {
+            l.sel = l.band.selection();
+            patch_tiles(&w, &l);
+        }
+    });
+    let l2 = lib.clone();
+    w.global::<LL>().on_band_end(move || l2.borrow_mut().band.end());
     let (ww, l2) = (w.as_weak(), lib.clone());
     w.global::<LL>().on_act(move |a, key| {
         let Some(w) = ww.upgrade() else { return };
         let key = key.to_string();
         let is_lib = l2.borrow().items.iter().any(|it| it.id == key && !key.is_empty());
         match a.as_str() {
-            // opened on the monitor the Library is on (the user, 22 Nov 2026: "double-clicking opens it on the 2nd
-            // monitor" - it went where the mouse last was over Lasso's own screens)
+            // opened on the monitor the Library is on (22 Nov 2026: it opened on the other monitor -
+            // it went where the mouse last was over Lasso's own screens)
             "edit" => {
-                let mon = w.window().with_winit_window(|ww| ww.current_monitor().and_then(|m| m.name())).flatten().unwrap_or_default();
+                // one open per picture per 0.8 s: a double-click (two clicks) opened it twice
+                let now = std::time::Instant::now();
+                let again = LAST_OPEN.with(|l| {
+                    let mut l = l.borrow_mut();
+                    let again = l.as_ref().is_some_and(|(k, t)| *k == key && now.duration_since(*t).as_millis() < 800);
+                    *l = Some((key.clone(), now));
+                    again
+                });
+                if again {
+                    return;
+                }
+                // the monitor's name + the window's centre (Windows' names don't match Lasso's, app::out_for)
+                let mon = w
+                    .window()
+                    .with_winit_window(|ww| {
+                        let name = ww.current_monitor().and_then(|m| m.name()).unwrap_or_default();
+                        match ww.outer_position() {
+                            Ok(p) => {
+                                let s = ww.outer_size();
+                                format!("{name}@{},{}", p.x + s.width as i32 / 2, p.y + s.height as i32 / 2)
+                            }
+                            Err(_) => name,
+                        }
+                    })
+                    .unwrap_or_default();
                 tell(&format!("{}:{key}\u{1f}{mon}", if is_lib { "edit" } else { "open" }))
             }
             "copy" => {
@@ -1104,7 +1502,7 @@ fn setup_library(w: &LassoWindow) -> slint::Timer {
                 };
                 open_path(&p);
             }
-            "delete" => delete_keys(&w, &l2, vec![(key.clone(), is_lib)]),
+            "delete" => delete_keys(&w, &l2, vec![(key.clone(), is_lib)], vec![]),
             "copy-link" => match crate::share::link_of(&share_key(&key, is_lib)) {
                 Some(l) => {
                     tell(&format!("copy-text:{}", l.url));
@@ -1112,7 +1510,7 @@ fn setup_library(w: &LassoWindow) -> slint::Timer {
                 }
                 None => lib_toast(&w, "Not shared"),
             },
-            // 24 Nov 2026 (the user: "is there no share link for existing pictures in the library?"): shared already =
+            // 24 Nov 2026: share links for pictures already in the library. Shared already =
             // its link is copied; else the running Lasso uploads it (privacy check, link on the clipboard, a
             // notification), and the tile shows the link once it's there
             "share" => {
@@ -1178,6 +1576,14 @@ fn setup_library(w: &LassoWindow) -> slint::Timer {
                 l2.borrow_mut().sel.clear();
                 patch_tiles(&w, &l2.borrow());
             }
+            // Ctrl+A (24 Nov 2026): every picture shown right now (the search filters what "all" is)
+            "all" => {
+                use slint::Model;
+                let groups = w.global::<LL>().get_groups();
+                let keys: Vec<String> = groups.iter().flat_map(|g| g.items.iter().map(|it| it.key.to_string()).collect::<Vec<_>>()).collect();
+                l2.borrow_mut().sel = keys;
+                patch_tiles(&w, &l2.borrow());
+            }
             "copy" => {
                 let sel = l2.borrow().sel.clone();
                 let files: Vec<String> = sel
@@ -1190,11 +1596,13 @@ fn setup_library(w: &LassoWindow) -> slint::Timer {
                 tell(&format!("copy-files:{}", files.join("|")));
                 lib_toast(&w, &format!("Copied {} files - paste them in a chat or a folder", files.len()));
             }
+            "tidy" => tidy_open(&w, &l2),
             "delete" => {
                 let sel = l2.borrow().sel.clone();
                 let keys: Vec<(String, bool)> = sel.iter().map(|k| (k.clone(), l2.borrow().items.iter().any(|it| it.id == *k))).collect();
-                delete_keys(&w, &l2, keys);
+                delete_keys(&w, &l2, keys, vec![]);
             }
+            "undo" => undo_delete(&w, &l2),
             _ => {}
         }
     });
@@ -1204,6 +1612,10 @@ fn setup_library(w: &LassoWindow) -> slint::Timer {
     let last = Rc::new(RefCell::new(usize::MAX));
     timer.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(3), move || {
         let n = std::fs::read_dir(crate::paths::library_dir()).map(|r| r.count()).unwrap_or(0) + std::fs::read_dir(Config::load().save_dir()).map(|r| r.count()).unwrap_or(0);
+        // not while the drag-select box is out: new tiles under it would lose track of it (next round instead)
+        if l2.borrow().band.active() {
+            return;
+        }
         let mut l = last.borrow_mut();
         if *l != usize::MAX && *l != n {
             if let Some(w) = ww.upgrade() {
@@ -1213,6 +1625,242 @@ fn setup_library(w: &LassoWindow) -> slint::Timer {
         *l = n;
     });
     timer
+}
+
+// -------------------------------------------------------------------------------------------------------------
+// Clean up (src/tidy.rs, ui/tidy.slint) - shown over the Library
+
+/// one shown row: what deleting it means
+struct TidyItem {
+    key: String,
+    lib: bool,
+    /// an older save of a capture: only this file goes
+    save: Option<std::path::PathBuf>,
+    size: u64,
+    keep: bool,
+    tick: bool,
+}
+
+thread_local! {
+    static TIDY: RefCell<Vec<Vec<TidyItem>>> = const { RefCell::new(Vec::new()) };
+    /// a newer look started (or the view closed): an older one's results are dropped
+    static TIDY_GEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn tidy_close(w: &LassoWindow) {
+    TIDY_GEN.with(|g| g.set(g.get() + 1));
+    TIDY.with(|t| t.borrow_mut().clear());
+    let lt = w.global::<LT>();
+    lt.set_open(false);
+    lt.set_secs(ModelRc::new(VecModel::from(Vec::<TidySec>::new())));
+}
+
+/// the ticked count + what they free (the button)
+fn tidy_total(w: &LassoWindow) {
+    let (n, b) = TIDY.with(|t| t.borrow().iter().flatten().filter(|i| i.tick).fold((0, 0u64), |(n, b), i| (n + 1, b + i.size)));
+    w.global::<LT>().set_ticked(n);
+    w.global::<LT>().set_frees(sh(crate::tidy::size_label(b)));
+}
+
+fn tidy_open(w: &LassoWindow, lib: &Rc<RefCell<Lib>>) {
+    let gen = TIDY_GEN.with(|g| {
+        g.set(g.get() + 1);
+        g.get()
+    });
+    let lt = w.global::<LT>();
+    lt.set_open(true);
+    lt.set_busy(true);
+    lt.set_progress(sh("Looking through your pictures..."));
+    lt.set_secs(ModelRc::new(VecModel::from(Vec::<TidySec>::new())));
+    lt.set_ticked(0);
+    // what the Library shows, minus game screenshots (Steam's / the user's folders: only shown, never cleaned)
+    let cfg = Config::load();
+    let games: std::collections::HashSet<std::path::PathBuf> = crate::gamepics::all(&cfg).into_iter().map(|f| f.path).collect();
+    let shared = crate::share::shared_captures();
+    let mut todo: Vec<(crate::tidy::Entry, std::path::PathBuf, String)> = vec![];
+    for it in lib.borrow().items.iter() {
+        let key = key_of(it);
+        let is_shared = it.shared || shared.contains(&share_key(&key, it.editable));
+        if it.editable {
+            let saves: Vec<std::path::PathBuf> = library::load_state(&it.id).map(|s| s.saved).unwrap_or_default().into_iter().map(std::path::PathBuf::from).filter(|p| p.is_file()).collect();
+            let size = crate::tidy::dir_size(&library::dir(&it.id)) + saves.iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum::<u64>();
+            let name = if it.app.is_empty() { "Capture".to_string() } else { it.app.clone() };
+            todo.push((crate::tidy::Entry { key, lib: true, created: it.created, size, shared: is_shared, saves }, it.thumb.clone(), name));
+        } else if !games.contains(&it.path) {
+            let size = std::fs::metadata(&it.path).map(|m| m.len()).unwrap_or(0);
+            let name = it.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            todo.push((crate::tidy::Entry { key, lib: false, created: it.created, size, shared: is_shared, saves: vec![] }, it.path.clone(), name));
+        }
+    }
+    let ww = w.as_weak();
+    std::thread::spawn(move || {
+        let cache = crate::paths::library_dir().join(".thumbs");
+        let _ = std::fs::create_dir_all(&cache);
+        let n = todo.len();
+        // the tile thumbnail of an entry (a capture's thumb.png, a file's cached one - made when missing)
+        let tile = |e: &crate::tidy::Entry, src: &std::path::Path| -> Option<crate::shapes::Pic> {
+            if e.lib {
+                return std::fs::read(src).ok().and_then(|b| crate::export::decode(&b).ok());
+            }
+            let cp = tile_cache(&cache, &e.key, src);
+            if let Some(p) = std::fs::read(&cp).ok().and_then(|b| crate::export::decode(&b).ok()) {
+                return Some(p);
+            }
+            let p = std::fs::read(src).ok().and_then(|b| crate::export::decode(&b).ok()).map(|p| crate::export::tile_thumb(&p))?;
+            let _ = std::fs::write(&cp, crate::export::png(&p, true));
+            Some(p)
+        };
+        let mut looks = Vec::with_capacity(n);
+        for (i, (e, src, _)) in todo.iter().enumerate() {
+            looks.push(tile(e, src).map(|p| crate::tidy::look(&p)));
+            if i % 25 == 24 {
+                let ww = ww.clone();
+                let msg = format!("Looking through your pictures... {} / {n}", i + 1);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if TIDY_GEN.with(|g| g.get()) == gen {
+                        if let Some(w) = ww.upgrade() {
+                            w.global::<LT>().set_progress(sh(msg));
+                        }
+                    }
+                });
+            }
+        }
+        let entries: Vec<crate::tidy::Entry> = todo.iter().map(|(e, _, _)| e.clone()).collect();
+        // at full size, for the few that look the same: a capture as its finished picture, a file as it is
+        let found = crate::tidy::sort_out(&entries, &looks, |i| {
+            let (e, src, _) = &todo[i];
+            if e.lib {
+                library::finished(&e.key).ok().map(|p| crate::tidy::fingerprint(&p))
+            } else {
+                std::fs::read(src).ok().and_then(|b| crate::tidy::file_fingerprint(&b))
+            }
+        });
+        drop(looks);
+        // the rows: (title, sub, rows of (item, small picture, name, info))
+        let when = |t: i64| {
+            let (_, _, _, h, mi, _) = crate::util::local_from_unix(t);
+            format!("{} {h:02}:{mi:02}", day_title(t))
+        };
+        let small = |p: Option<crate::shapes::Pic>| p.map(|p| crate::export::thumbnail(&p, 208)).map(|p| SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&p.px, p.w, p.h));
+        type RowOut = (TidyItem, Option<SharedPixelBuffer<Rgba8Pixel>>, String, String, bool);
+        let entry_row = |i: usize, keep: bool, tick: bool| -> RowOut {
+            let (e, src, name) = &todo[i];
+            let place = if e.lib { "Lasso library" } else { "save folder" };
+            let item = TidyItem { key: e.key.clone(), lib: e.lib, save: None, size: e.size, keep, tick: tick && !keep && !e.shared };
+            (item, small(tile(e, src)), name.clone(), format!("{} · {place}", when(e.created)), e.shared)
+        };
+        let mut secs: Vec<(String, String, Vec<RowOut>)> = vec![];
+        if !found.dups.is_empty() {
+            let rows = found.dups.iter().flat_map(|g| g.iter().enumerate().map(|(k, &i)| entry_row(i, k == 0, true)).collect::<Vec<_>>()).collect();
+            secs.push(("The same picture more than once".into(), "Pixel for pixel the same. The newest of each is kept, the others are ticked.".into(), rows));
+        }
+        if !found.saves.is_empty() {
+            let mut rows = vec![];
+            for (i, olds) in &found.saves {
+                let e = &todo[*i].0;
+                for p in olds {
+                    let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                    let pic = std::fs::read(p).ok().and_then(|b| crate::export::decode(&b).ok());
+                    let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                    let item = TidyItem { key: e.key.clone(), lib: true, save: Some(p.clone()), size, keep: false, tick: false };
+                    rows.push((item, small(pic), name, format!("an older save of a capture from {}", when(e.created)), false));
+                }
+            }
+            secs.push(("Captures saved more than once".into(), "Every save is a new file. These are the older saves - the newest one stays. Not ticked: they may hold an earlier version you want.".into(), rows));
+        }
+        if !found.alike.is_empty() {
+            let rows = found.alike.iter().flat_map(|g| g.iter().map(|&i| entry_row(i, false, false)).collect::<Vec<_>>()).collect();
+            secs.push(("Pictures that look alike".into(), "Nearly the same - several shots of one scene, or one small change - newest first. Not ticked - click a picture to see it big.".into(), rows));
+        }
+        if !found.big.is_empty() {
+            let rows = found.big.iter().map(|&i| entry_row(i, false, false)).collect();
+            secs.push(("The biggest pictures".into(), format!("Over {}. Not ticked - pick what can go.", crate::tidy::size_label(crate::tidy::BIG_MIN)), rows));
+        }
+        let _ = slint::invoke_from_event_loop(move || {
+            if TIDY_GEN.with(|g| g.get()) != gen {
+                return;
+            }
+            let Some(w) = ww.upgrade() else { return };
+            let mut keep_items = vec![];
+            let mut ui = vec![];
+            for (title, sub, rows) in secs {
+                let frees: u64 = rows.iter().filter(|r| !r.0.keep).map(|r| r.0.size).sum();
+                let mut items = vec![];
+                let mut urows = vec![];
+                for (item, buf, name, info, shared) in rows {
+                    urows.push(TidyRow {
+                        key: sh(item.key.clone()),
+                        thumb: buf.map(Image::from_rgba8_premultiplied).unwrap_or_default(),
+                        name: sh(name),
+                        info: sh(info),
+                        size: sh(crate::tidy::size_label(item.size)),
+                        tick: item.tick,
+                        keep: item.keep,
+                        shared,
+                    });
+                    items.push(item);
+                }
+                keep_items.push(items);
+                ui.push(TidySec { title: sh(title), sub: sh(sub), frees: sh(format!("up to {}", crate::tidy::size_label(frees))), rows: ModelRc::new(VecModel::from(urows)) });
+            }
+            TIDY.with(|t| *t.borrow_mut() = keep_items);
+            let lt = w.global::<LT>();
+            lt.set_secs(ModelRc::new(VecModel::from(ui)));
+            lt.set_busy(false);
+            tidy_total(&w);
+        });
+    });
+}
+
+/// the clean-up's tick boxes, Delete and Close
+fn tidy_hook(w: &LassoWindow, lib: &Rc<RefCell<Lib>>) {
+    let ww = w.as_weak();
+    w.global::<LT>().on_tick(move |si, ri| {
+        use slint::Model;
+        let Some(w) = ww.upgrade() else { return };
+        let (si, ri) = (si as usize, ri as usize);
+        let Some(on) = TIDY.with(|t| t.borrow_mut().get_mut(si).and_then(|s| s.get_mut(ri)).filter(|i| !i.keep).map(|i| {
+            i.tick = !i.tick;
+            i.tick
+        })) else { return };
+        if let Some(sec) = w.global::<LT>().get_secs().row_data(si) {
+            if let Some(mut r) = sec.rows.row_data(ri) {
+                r.tick = on;
+                sec.rows.set_row_data(ri, r);
+            }
+        }
+        tidy_total(&w);
+    });
+    let ww = w.as_weak();
+    w.global::<LT>().on_close(move || {
+        if let Some(w) = ww.upgrade() {
+            tidy_close(&w);
+        }
+    });
+    let (ww, l2) = (w.as_weak(), lib.clone());
+    w.global::<LT>().on_delete(move || {
+        let Some(w) = ww.upgrade() else { return };
+        let ticked: Vec<(String, bool, Option<std::path::PathBuf>)> = TIDY.with(|t| t.borrow().iter().flatten().filter(|i| i.tick).map(|i| (i.key.clone(), i.lib, i.save.clone())).collect());
+        let mut keys: Vec<(String, bool)> = vec![];
+        let mut saves = vec![];
+        for (k, is_lib, save) in ticked {
+            match save {
+                Some(p) => saves.extend(library::trash_to(&p).ok()),
+                None if !keys.iter().any(|(x, _)| *x == k) => keys.push((k, is_lib)),
+                None => {}
+            }
+        }
+        tidy_close(&w);
+        if keys.is_empty() {
+            let n = saves.len();
+            let undo = if saves.iter().any(|t| t.at.is_some()) { " · Ctrl+Z puts it back" } else { "" };
+            lib_toast_long(&w, &if n == 1 { format!("Moved to the trash{undo}") } else { format!("Moved {n} to the trash{}", undo.replace(" it ", " them ")) }, !undo.is_empty());
+            remember(&l2, vec![], saves);
+            refresh(&w, &l2);
+        } else {
+            delete_keys(&w, &l2, keys, saves);
+        }
+    });
 }
 
 #[cfg(test)]

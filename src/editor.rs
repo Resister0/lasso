@@ -9,6 +9,11 @@ use crate::shapes::{dist, Doc, Kind, Pic, Shape, Tool, IR, R};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod colour;
+mod hover;
+mod live;
+mod textmove;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     /// No box yet (or being dragged out)
@@ -22,6 +27,8 @@ pub enum Mode {
     Area,
     Window,
     Screen,
+    /// any outline drawn by hand (freeform.rs)
+    Free,
 }
 
 impl Mode {
@@ -30,12 +37,14 @@ impl Mode {
             Mode::Area => 0,
             Mode::Window => 1,
             Mode::Screen => 2,
+            Mode::Free => 3,
         }
     }
     pub fn from_index(i: i32) -> Mode {
         match i {
             1 => Mode::Window,
             2 => Mode::Screen,
+            3 => Mode::Free,
             _ => Mode::Area,
         }
     }
@@ -98,6 +107,10 @@ pub enum Fx {
     Copy,
     CopyText,
     Redact,
+    /// Q: read the QR codes / barcodes in the box
+    Qr,
+    /// Ctrl+Shift+T: read the text and open it in Google Translate
+    Translate,
     Paste,
     Save,
     SaveAs,
@@ -125,6 +138,12 @@ pub enum Fx {
     Close,
     /// Esc / right click with nothing picked: just close
     Cancel,
+    /// Left / Right in a picture opened from the Library: the newer (-1) / older (1) picture in its place
+    LibStep(i32),
+    /// Delete in a picture opened from the Library (nothing selected): into the trash, on to the next one
+    LibDelete,
+    /// Ctrl+Z in a Library picture with no edit left to undo: the last picture Delete put in the trash comes back
+    LibUndo,
     /// Shift+Esc: close and throw the capture away (no Restore, nothing in the library)
     Discard,
     /// Ctrl+N: drop this, pick again
@@ -140,6 +159,7 @@ pub const HISTORY_KEPT: usize = 40;
 #[derive(Clone)]
 struct Snap {
     boxr: Option<R>,
+    outline: Option<Vec<(f32, f32)>>,
     shapes: Vec<Shape>,
     images: HashMap<String, Arc<Pic>>,
 }
@@ -152,9 +172,13 @@ enum Drag {
     ResizeBox { handle: u8, orig: R, start: (f32, f32) },
     Draw { idx: usize, start: (f32, f32) },
     MoveSel { last: (f32, f32), moved: bool },
+    /// pressed on this text with the Text tool: a click or a move (textmove.rs)
+    OnText { i: usize, start: (f32, f32) },
     ResizeShape { idx: usize, handle: u8, orig: Shape, start: (f32, f32) },
     /// a library picture zoomed in: the drag moves it around (screen px)
     Pan { last: (f32, f32) },
+    /// Free shape: the outline being drawn (picture px)
+    Free { pts: Vec<(f32, f32)> },
 }
 
 pub struct Editor {
@@ -165,6 +189,8 @@ pub struct Editor {
     pub phase: Phase,
     pub mode: Mode,
     pub boxr: Option<R>,
+    /// Free shape: the outline relative to the box (0..1); none = the whole box
+    pub outline: Option<Vec<(f32, f32)>>,
     pub tool: Tool,
     prev_tool: Tool,
     pub styles: HashMap<Tool, Style>,
@@ -192,12 +218,16 @@ pub struct Editor {
     pub window_names: Vec<String>,
     pub hover_win: Option<R>,
     pub keys_sheet: bool,
-    /// A picture from the library or a file (the user, 22 Nov 2026: "entering a cropped screenshot shows the whole crop
-    /// window again with the selector", "accidentally dragging draws an arrow"): only the picture is shown (no box, no
+    /// A picture from the library or a file (22 Nov 2026: it opened with the crop box again, and a stray drag drew an
+    /// arrow): only the picture is shown (no box, no
     /// handles), Select draws nothing, the wheel zooms and a drag moves a zoomed-in picture. Crop (C) brings the box back.
     pub lib_view: bool,
+    /// opened from the Library: Left / Right go through its pictures, Delete throws this one away
+    pub lib_browse: bool,
     crop_backup: Option<R>,
     pub pixelate: bool,
+    /// the emoji the Emoji tool stamps (marks::EMOJI id)
+    pub emoji: String,
     pub keymap: Keymap,
     /// Bumped whenever what's drawn inside the box changes (the layer must be drawn again)
     pub version: u64,
@@ -211,12 +241,16 @@ pub struct Editor {
     last_shift: bool,
     /// physical screen px per logical px of the monitor (HiDPI: grab distances / click-vs-drag in logical px)
     pub ui_scale: f32,
+    /// what the colour picker copies (Settings > Saving & copying)
+    pub colour_fmt: crate::colour::Fmt,
     /// the text being typed was made new by this typing (empty at the end = drop it AND its undo step)
     typing_new: bool,
     /// the text before this typing began (re-edit unchanged = no undo step left behind)
     typing_was: Option<Shape>,
     /// repeated small changes (wheel / [ ] on the same shapes) share one undo step
     last_tag: Option<String>,
+    /// the colour panel's eyedropper is out: the tool and the selection to go back to
+    pick_back: Option<(Tool, Vec<usize>)>,
 }
 
 impl Editor {
@@ -242,6 +276,7 @@ impl Editor {
             phase: Phase::Pick,
             mode: Mode::Area,
             boxr: None,
+            outline: None,
             tool: Tool::Arrow,
             prev_tool: Tool::Arrow,
             styles,
@@ -263,8 +298,10 @@ impl Editor {
             hover_win: None,
             keys_sheet: false,
             lib_view: false,
+            lib_browse: false,
             crop_backup: None,
             pixelate: true,
+            emoji: "grin".into(),
             keymap,
             version: 1,
             next_img: 1,
@@ -272,9 +309,11 @@ impl Editor {
             bars_hidden: false,
             last_shift: false,
             ui_scale: 1.0,
+            colour_fmt: crate::colour::Fmt::Hex,
             typing_new: false,
             typing_was: None,
             last_tag: None,
+            pick_back: None,
         }
     }
 
@@ -297,14 +336,14 @@ impl Editor {
     }
 
     /// The undo steps, oldest first, without pasted pictures (kept with the library picture: Ctrl+Z still works after
-    /// it's opened again - the user, 22 Nov 2026: "those arrows are just permanently stuck on the picture")
+    /// it's opened again - 22 Nov 2026: arrows were stuck on the picture for good)
     pub fn history(&self) -> Vec<(Option<R>, Vec<Shape>)> {
         let n = self.undo.len().saturating_sub(HISTORY_KEPT);
         self.undo[n..].iter().map(|u| (u.boxr, u.shapes.clone())).collect()
     }
     pub fn set_history(&mut self, h: Vec<(Option<R>, Vec<Shape>)>) {
         let images = self.doc.images.clone();
-        self.undo = h.into_iter().map(|(boxr, shapes)| Snap { boxr, shapes, images: images.clone() }).collect();
+        self.undo = h.into_iter().map(|(boxr, shapes)| Snap { boxr, outline: None, shapes, images: images.clone() }).collect();
         self.redo.clear();
     }
 
@@ -323,38 +362,35 @@ impl Editor {
         self.boxr.map(|b| b.ir().clamp(self.doc.base.w as i32, self.doc.base.h as i32)).filter(|b| !b.is_empty())
     }
 
+    pub fn box_shown(&self) -> Option<R> {
+        self.boxr.map(|b| b.whole())
+    }
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
-    /// The one shape being drawn / moved / resized right now, when it's the top shape and draws on its own (not
-    /// blended with the picture below): the screen then repaints only that shape on each move (fast drags)
-    pub fn live_shape(&self) -> Option<usize> {
-        let idx = match &self.drag {
-            Some(Drag::Draw { idx, .. }) | Some(Drag::ResizeShape { idx, .. }) => *idx,
-            Some(Drag::MoveSel { .. }) if self.sel.len() == 1 => self.sel[0],
-            _ => return None,
-        };
-        if idx + 1 != self.doc.shapes.len() {
-            return None;
-        }
-        match self.doc.shapes[idx].kind {
-            Kind::Highlight { .. } | Kind::Blur { .. } | Kind::Spotlight { .. } => None,
-            _ => Some(idx),
+    pub fn dragging_box(&self) -> bool {
+        matches!(self.drag, Some(Drag::NewBox { .. }) | Some(Drag::Free { .. }))
+    }
+    /// The Free shape outline being drawn right now (picture px)
+    pub fn free_drawing(&self) -> Option<&[(f32, f32)]> {
+        match &self.drag {
+            Some(Drag::Free { pts }) => Some(pts),
+            _ => None,
         }
     }
-
-    pub fn dragging_box(&self) -> bool {
-        matches!(self.drag, Some(Drag::NewBox { .. }))
+    /// The finished outline in picture px (follows the box)
+    pub fn outline_px(&self) -> Option<Vec<(f32, f32)>> {
+        Some(crate::freeform::in_box(self.outline.as_ref()?, &self.box_shown()?))
     }
     pub fn drawing(&self) -> bool {
         matches!(self.drag, Some(Drag::Draw { .. }) | Some(Drag::MoveSel { .. }) | Some(Drag::ResizeShape { .. }))
     }
 
     fn snap(&self) -> Snap {
-        Snap { boxr: self.boxr, shapes: self.doc.shapes.clone(), images: self.doc.images.clone() }
+        Snap { boxr: self.boxr, outline: self.outline.clone(), shapes: self.doc.shapes.clone(), images: self.doc.images.clone() }
     }
     fn checkpoint(&mut self) {
         self.last_tag = None;
@@ -386,6 +422,7 @@ impl Editor {
     }
     fn restore(&mut self, s: Snap) {
         self.boxr = s.boxr;
+        self.outline = s.outline;
         self.doc.shapes = s.shapes;
         self.doc.images = s.images;
         self.sel.retain(|&i| i < self.doc.shapes.len());
@@ -473,6 +510,7 @@ impl Editor {
     /// The box is picked: tools appear.
     fn take_box(&mut self, r: R) {
         self.boxr = Some(self.clamp_box(r));
+        self.outline = None;
         self.phase = Phase::Edit;
         self.hover_win = None;
         self.changed();
@@ -504,6 +542,12 @@ impl Editor {
                 self.take_box(self.screen_rect());
                 return fx;
             }
+            if self.mode == Mode::Free {
+                self.outline = None;
+                self.drag = Some(Drag::Free { pts: vec![p] });
+                self.boxr = Some(R::new(p.0, p.1, 0.0, 0.0));
+                return fx;
+            }
             self.drag = Some(Drag::NewBox { start: p, moved: false });
             self.boxr = Some(R::new(p.0, p.1, 0.0, 0.0));
             return fx;
@@ -512,47 +556,24 @@ impl Editor {
         if let Some(t) = self.typing {
             let inside = self.doc.shapes.get(t).map(|s| s.hit(p, self.tol())).unwrap_or(false);
             if inside && self.tool == Tool::Text {
+                self.drag = Some(Drag::OnText { i: t, start: p });
                 return fx;
             }
             self.stop_typing();
         }
         let b = self.boxr.unwrap_or_default();
         // 1. the box's own handles (every tool)
-        if self.tool != Tool::Picker && !self.only_box() {
-            if let Some(h) = self.hit_handle(&b, p) {
-                self.checkpoint();
-                self.drag = Some(Drag::ResizeBox { handle: h, orig: b, start: p });
-                return fx;
-            }
+        if let Some(h) = self.hit_box(&b, p) {
+            self.checkpoint();
+            self.drag = Some(Drag::ResizeBox { handle: h, orig: b, start: p });
+            return fx;
         }
         // 2. handles of the one selected shape
-        // (only with the Select tool: with a drawing tool, a new shape right next to the last one - blurring row
-        // after row - must not grab the last one's handle; found in the headless test, 13 Nov 2026)
-        if self.sel.len() == 1 && self.tool == Tool::Select {
-            let idx = self.sel[0];
-            if let Some(s) = self.doc.shapes.get(idx).cloned() {
-                if let Some(fr) = s.frame() {
-                    if let Some(h) = self.hit_handle(&fr, p) {
-                        self.checkpoint();
-                        self.drag = Some(Drag::ResizeShape { idx, handle: h, orig: s, start: p });
-                        return fx;
-                    }
-                } else if let Some((a, bb)) = s.ends() {
-                    let t = self.tol();
-                    let h = if dist(a, p) <= t {
-                        Some(0)
-                    } else if dist(bb, p) <= t {
-                        Some(4)
-                    } else {
-                        None
-                    };
-                    if let Some(h) = h {
-                        self.checkpoint();
-                        self.drag = Some(Drag::ResizeShape { idx, handle: h, orig: s, start: p });
-                        return fx;
-                    }
-                }
-            }
+        if let Some((idx, handle)) = self.hit_shape_handle(p) {
+            let orig = self.doc.shapes[idx].clone();
+            self.checkpoint();
+            self.drag = Some(Drag::ResizeShape { idx, handle, orig, start: p });
+            return fx;
         }
         // a library picture: Select on the picture (not on a shape) and anything outside it draws nothing - a drag
         // moves the picture once it's zoomed in
@@ -565,13 +586,13 @@ impl Editor {
                 return fx;
             }
         }
-        // a drag that starts outside the box = a new box (the user, 21 Nov 2026: "need to be able to select an area when
-        // an area's already been selected"); the shapes stay where they are on the picture, Ctrl+Z brings the old box back
+        // a drag that starts outside the box = a new box (21 Nov 2026: you couldn't pick a new area once one was
+        // picked); the shapes stay where they are on the picture, Ctrl+Z brings the old box back
         if !b.contains(p) && !matches!(self.tool, Tool::Crop | Tool::Picker) {
             self.stop_typing();
             self.sel.clear();
             self.checkpoint();
-            self.drag = Some(Drag::NewBox { start: p, moved: false });
+            self.drag = Some(if self.mode == Mode::Free { Drag::Free { pts: vec![p] } } else { Drag::NewBox { start: p, moved: false } });
             return fx;
         }
         let st = self.style();
@@ -599,21 +620,16 @@ impl Editor {
                 } else {
                     self.sel.clear();
                     if b.contains(p) {
+                        self.boxr = self.box_shown(); // whole pixels, or its size flips by one while it moves
                         self.checkpoint();
                         self.drag = Some(Drag::MoveBox { last: p });
                     }
                 }
             }
-            Tool::Picker => {
-                let c = self.doc.base.at(p.0 as i32, p.1 as i32);
-                let hex = format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
-                fx.push(Fx::Clip(hex.clone()));
-                fx.push(Fx::Toast(format!("Copied {hex} - the drawing tools use it now")));
-                self.pick_colour([c[0], c[1], c[2], 255]);
-            }
+            Tool::Picker => fx.extend(self.press_picker(p)),
             Tool::Text => {
                 if let Some(i) = self.shape_at(p).filter(|&i| matches!(self.doc.shapes[i].kind, Kind::Text { .. })) {
-                    self.start_typing(i, false);
+                    self.drag = Some(Drag::OnText { i, start: p });
                 } else if b.contains(p) {
                     self.checkpoint();
                     let (_, h, _, _) = crate::shapes::text_metrics("A", st.size, false, false);
@@ -626,6 +642,18 @@ impl Editor {
                     });
                     let i = self.doc.shapes.len() - 1;
                     self.start_typing(i, true);
+                    self.changed();
+                }
+            }
+            Tool::Emoji => {
+                if b.contains(p) {
+                    self.checkpoint();
+                    let d = st.size;
+                    let r = R::new(p.0 - d / 2.0, p.1 - d / 2.0, d, d);
+                    self.doc.shapes.push(Shape { kind: Kind::Emoji { r, id: self.emoji.clone() }, color: st.color, size: st.size, fill: false, shadow: st.shadow });
+                    self.sel = vec![self.doc.shapes.len() - 1];
+                    // like a step: it can be dragged into place right away
+                    self.drag = Some(Drag::MoveSel { last: p, moved: true });
                     self.changed();
                 }
             }
@@ -650,6 +678,8 @@ impl Editor {
                     Tool::Highlight => Kind::Highlight { pts: vec![p] },
                     Tool::Line => Kind::Line { a: p, b: p },
                     Tool::Arrow => Kind::Arrow { a: p, b: p },
+                    Tool::Measure => Kind::Measure { a: p, b: p },
+                    Tool::Magnify => Kind::Magnify { r: R::new(p.0, p.1, 0.0, 0.0) },
                     Tool::Rect => Kind::Rect { r: R::new(p.0, p.1, 0.0, 0.0) },
                     Tool::Ellipse => Kind::Ellipse { r: R::new(p.0, p.1, 0.0, 0.0) },
                     Tool::Blur => Kind::Blur { r: R::new(p.0, p.1, 0.0, 0.0), pixelate: self.pixelate },
@@ -708,6 +738,18 @@ impl Editor {
                 }
                 self.changed();
             }
+            Drag::Free { mut pts } => {
+                let p = { let pr = self.pic_rect(); (p.0.clamp(pr.x, pr.x + pr.w), p.1.clamp(pr.y, pr.y + pr.h)) };
+                if pts.last().is_none_or(|l| dist(*l, p) >= crate::freeform::STEP / self.view.s.max(0.05)) {
+                    pts.push(p);
+                }
+                // while drawing in Edit, the old box stays until the outline is done
+                if self.phase == Phase::Pick {
+                    self.boxr = crate::freeform::bounds(&pts);
+                }
+                self.drag = Some(Drag::Free { pts });
+                self.changed();
+            }
             Drag::MoveBox { last } => {
                 if let Some(b) = self.boxr {
                     let pr = self.pic_rect();
@@ -723,6 +765,7 @@ impl Editor {
                 self.boxr = Some(self.clamp_box(r));
                 self.changed();
             }
+            Drag::OnText { i, start } => self.drag_text(i, start, p),
             Drag::MoveSel { last, .. } => {
                 let (dx, dy) = (p.0 - last.0, p.1 - last.1);
                 for &i in &self.sel.clone() {
@@ -762,7 +805,7 @@ impl Editor {
                                 pts.push(p);
                             }
                         }
-                        Kind::Line { a, b } | Kind::Arrow { a, b } => {
+                        Kind::Line { a, b } | Kind::Arrow { a, b } | Kind::Measure { a, b } => {
                             *b = if shift { snap45(*a, p) } else { p };
                             if alt {
                                 *a = (2.0 * start.0 - b.0, 2.0 * start.1 - b.1);
@@ -775,6 +818,11 @@ impl Editor {
                                 q = (start.0 + d * (p.0 - start.0).signum(), start.1 + d * (p.1 - start.1).signum());
                             }
                             *r = if alt { R::from_pts((2.0 * start.0 - q.0, 2.0 * start.1 - q.1), q) } else { R::from_pts(start, q) };
+                        }
+                        Kind::Magnify { r } => {
+                            // always round: dragged out from its middle, the mouse is on the edge
+                            let rad = dist(start, p);
+                            *r = R::new(start.0 - rad, start.1 - rad, rad * 2.0, rad * 2.0);
                         }
                         _ => {}
                     }
@@ -805,6 +853,10 @@ impl Editor {
                     return fx;
                 }
                 if self.tool == Tool::Crop && self.phase == Phase::Edit {
+                    if moved {
+                        // a straight crop of a free shape keeps only the rectangle
+                        self.outline = None;
+                    }
                     if !moved {
                         // a click with the crop tool: keep the old box
                         if let Some(s) = self.drop_checkpoint() {
@@ -816,7 +868,7 @@ impl Editor {
                 }
                 if !moved {
                     // a click without dragging: Window mode = the window under the mouse, else the whole monitor;
-                    // Area mode = nothing, only a drag makes a box (the user, 20 Nov 2026: no automatic window grab)
+                    // Area mode = nothing, only a drag makes a box (20 Nov 2026: no automatic window grab)
                     if self.mode == Mode::Window {
                         let r = self.window_at(p).unwrap_or_else(|| self.screen_rect());
                         self.take_box(r);
@@ -828,13 +880,14 @@ impl Editor {
                     if b.w < 2.0 || b.h < 2.0 {
                         self.boxr = None;
                     } else {
-                        self.take_box(b);
+                        self.take_box(b.whole());
                     }
                 }
             }
             Drag::Draw { idx, .. } => {
                 let keep = self.doc.shapes.get(idx).map(|s| match &s.kind {
-                    Kind::Line { a, b } | Kind::Arrow { a, b } => dist(*a, *b) * self.view.s >= 3.0 * self.ui_scale,
+                    Kind::Line { a, b } | Kind::Arrow { a, b } | Kind::Measure { a, b } => dist(*a, *b) * self.view.s >= 3.0 * self.ui_scale,
+                    Kind::Magnify { r } => r.w * self.view.s >= 12.0 * self.ui_scale,
                     Kind::Rect { r } | Kind::Ellipse { r } | Kind::Blur { r, .. } | Kind::Spotlight { r } => r.w * self.view.s >= 3.0 * self.ui_scale && r.h * self.view.s >= 3.0 * self.ui_scale,
                     _ => true,
                 });
@@ -845,6 +898,7 @@ impl Editor {
                     self.changed();
                 }
             }
+            Drag::OnText { i, .. } => self.click_text(i),
             Drag::MoveSel { moved, .. } => {
                 if !moved {
                     self.drop_checkpoint();
@@ -854,8 +908,23 @@ impl Editor {
                 if self.boxr == Some(orig) {
                     self.drop_checkpoint();
                 }
+                self.boxr = self.box_shown(); // zoomed in, the edge can be grabbed where it's drawn
             }
             Drag::Pan { .. } => {}
+            Drag::Free { pts } => {
+                if crate::freeform::usable(&pts, 4.0 * self.ui_scale / self.view.s.max(0.05)) {
+                    let b = crate::freeform::bounds(&pts).unwrap_or_default();
+                    self.take_box(b);
+                    let b = self.boxr.unwrap_or(b);
+                    self.outline = Some(crate::freeform::to_box(&pts, &b));
+                } else if self.phase == Phase::Edit {
+                    // a click or a scribble outside the box keeps the old one
+                    self.drop_checkpoint();
+                } else {
+                    self.boxr = None;
+                }
+                self.changed();
+            }
             Drag::MoveBox { .. } | Drag::ResizeShape { .. } => {
                 // a click on the box / a handle without moving: no empty undo step (review D8)
                 if self.undo.last().is_some_and(|u| u.boxr == self.boxr && u.shapes == self.doc.shapes) {
@@ -873,7 +942,7 @@ impl Editor {
         }
         if let Some(i) = self.shape_at(p) {
             if matches!(self.doc.shapes[i].kind, Kind::Text { .. }) {
-                self.start_typing(i, false);
+                self.click_text(i);
                 return vec![];
             }
         }
@@ -1006,6 +1075,16 @@ impl Editor {
                 return vec![];
             }
         }
+        // a picture from the Library with no shape selected (4 Dec 2026): Left / Right = the newer / older picture,
+        // Delete = into the trash and on to the next one - a quick way to go through the Library and sort out what can go
+        if self.lib_browse && self.sel.is_empty() && !ev.ctrl && !ev.alt && !ev.shift {
+            if ev.is("Left") || ev.is("Right") {
+                return vec![Fx::LibStep(if ev.is("Left") { -1 } else { 1 })];
+            }
+            if ev.is("Delete") {
+                return if ev.repeat { vec![] } else { vec![Fx::LibDelete] };
+            }
+        }
         // arrows: the selected shapes, else the box (Alt = resize from the bottom-right corner)
         for (name, dx, dy) in [("Left", -1.0, 0.0), ("Right", 1.0, 0.0), ("Up", 0.0, -1.0), ("Down", 0.0, 1.0)] {
             if ev.is(name) && (!ev.ctrl || ev.alt) {
@@ -1056,9 +1135,29 @@ impl Editor {
             self.set_tool(t);
             return vec![];
         }
+        // the options bar's emoji row: the next stamp, and the selected stamps change to it
+        if let Some(id) = a.strip_prefix("emoji:") {
+            if crate::marks::emoji_pic(id).is_some() {
+                self.emoji = id.to_string();
+                let picked: Vec<usize> = self.sel.iter().copied().filter(|&i| matches!(self.doc.shapes.get(i).map(|s| &s.kind), Some(Kind::Emoji { .. }))).collect();
+                if !picked.is_empty() {
+                    self.checkpoint();
+                    for i in picked {
+                        if let Kind::Emoji { id: e, .. } = &mut self.doc.shapes[i].kind {
+                            *e = id.to_string();
+                        }
+                    }
+                }
+                if self.tool != Tool::Select {
+                    self.set_tool(Tool::Emoji);
+                }
+                self.changed();
+            }
+            return vec![];
+        }
         if let Some(n) = a.strip_prefix("color").and_then(|n| n.parse::<usize>().ok()) {
             if (1..=8).contains(&n) {
-                self.set_color(n as i32 - 1, PALETTE[n - 1]);
+                self.set_color(PALETTE[n - 1]);
             }
             return vec![];
         }
@@ -1088,7 +1187,7 @@ impl Editor {
                     self.checkpoint();
                     let mut new = vec![];
                     for &i in &self.sel {
-                        let mut s = self.doc.shapes[i].clone();
+                        let Some(mut s) = self.doc.shapes.get(i).cloned() else { continue };
                         s.translate(12.0, 12.0);
                         self.doc.shapes.push(s);
                         new.push(self.doc.shapes.len() - 1);
@@ -1097,6 +1196,7 @@ impl Editor {
                     self.changed();
                 }
             }
+            "undo" if self.undo.is_empty() && self.lib_browse => return vec![Fx::LibUndo],
             "undo" => self.undo(),
             "redo" => self.redo(),
             "hide_bars" => {
@@ -1115,11 +1215,13 @@ impl Editor {
             }
             "take_colour" => {
                 let c = self.doc.base.at(self.mouse.0 as i32, self.mouse.1 as i32);
-                let hex = format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
-                self.pick_colour([c[0], c[1], c[2], 255]);
+                let hex = crate::colour::text([c[0], c[1], c[2]], self.colour_fmt);
+                self.set_color([c[0], c[1], c[2], 255]);
                 return vec![Fx::Clip(hex.clone()), Fx::Toast(format!("Drawing with {hex} (copied)"))];
             }
             "next_shape" | "prev_shape" => {
+                // first: an empty text goes away here, and the count from before it pointed past the last shape
+                self.stop_typing();
                 let n = self.doc.shapes.len();
                 if n > 0 {
                     let cur = self.sel.last().copied();
@@ -1129,7 +1231,6 @@ impl Editor {
                         (None, true) => 0,
                         (None, false) => n - 1,
                     };
-                    self.stop_typing();
                     self.tool = Tool::Select;
                     self.sel = vec![i];
                     self.changed();
@@ -1152,7 +1253,7 @@ impl Editor {
                 }
             }
             "mode_back" => {
-                let next = Mode::from_index((self.mode.index() + 2) % 3);
+                let next = Mode::from_index((self.mode.index() + 3) % 4);
                 self.set_mode(next);
             }
             "last_box" => return vec![Fx::LastBox],
@@ -1207,7 +1308,7 @@ impl Editor {
             }
             "keys" => self.keys_sheet = !self.keys_sheet,
             "mode" => {
-                let next = Mode::from_index((self.mode.index() + 1) % 3);
+                let next = Mode::from_index((self.mode.index() + 1) % 4);
                 self.set_mode(next);
             }
             "close" => {
@@ -1249,7 +1350,7 @@ impl Editor {
                 take(self);
                 return vec![Fx::Done];
             }
-            "copy" | "save" | "save_as" | "save_copy" | "link" | "pin" | "copy_text" | "redact" | "background" | "copy_save" | "copy_stay" => {
+            "copy" | "save" | "save_as" | "save_copy" | "link" | "pin" | "copy_text" | "redact" | "qr" | "translate" | "background" | "copy_save" | "copy_stay" => {
                 if !has_box {
                     return vec![];
                 }
@@ -1262,6 +1363,8 @@ impl Editor {
                     "link" => Fx::Link,
                     "pin" => Fx::Pin,
                     "redact" => Fx::Redact,
+                    "qr" => Fx::Qr,
+                    "translate" => Fx::Translate,
                     "background" => Fx::Background,
                     "copy_save" => Fx::CopySave,
                     "copy_stay" => Fx::CopyStay,
@@ -1356,6 +1459,7 @@ impl Editor {
 
     pub fn set_tool(&mut self, t: Tool) {
         self.stop_typing();
+        self.pick_back = None;
         if t == Tool::Blur && self.tool == Tool::Blur {
             // B again: switch the look (pixelate <-> blur), also on a selected blur
             self.pixelate = !self.pixelate;
@@ -1378,49 +1482,6 @@ impl Editor {
         }
         self.tool = t;
         self.changed();
-    }
-
-    pub fn set_color(&mut self, idx: i32, c: [u8; 4]) {
-        let t = self.tool;
-        if let Some(st) = self.styles.get_mut(&t) {
-            st.color = c;
-            st.color_idx = idx;
-        }
-        // drawing tools share the colour (pick red once, every tool draws red), except the highlighter
-        if t != Tool::Highlight {
-            for (k, st) in self.styles.iter_mut() {
-                if *k != Tool::Highlight && k.has_color() {
-                    st.color = c;
-                    st.color_idx = idx;
-                }
-            }
-        }
-        if self.colour_goes_to_sel() {
-            self.apply_sel(|s| s.color = c);
-        } else {
-            self.changed();
-        }
-    }
-
-    /// A new colour changes a shape only when the user picked it with Select or is typing in it. A shape just drawn
-    /// stays selected without showing it, so it kept getting the colour meant for the next one (the user, 24 Nov 2026).
-    pub fn colour_goes_to_sel(&self) -> bool {
-        self.tool == Tool::Select || self.typing.is_some()
-    }
-
-    /// A colour from the picture becomes the drawing colour (no palette dot is lit for it)
-    fn pick_colour(&mut self, c: [u8; 4]) {
-        if self.tool == Tool::Picker {
-            // the colour goes to the drawing tools, not to the picker itself
-            for (k, st) in self.styles.iter_mut() {
-                if *k != Tool::Highlight && k.has_color() {
-                    st.color = c;
-                    st.color_idx = -1;
-                }
-            }
-        } else {
-            self.set_color(-1, c);
-        }
     }
 
     fn apply_sel(&mut self, f: impl Fn(&mut Shape)) {
@@ -1455,7 +1516,8 @@ impl Editor {
     pub fn set_size(&mut self, v: f32) {
         let t = if self.sel.len() == 1 { self.shape_tool(self.sel[0]) } else { self.tool };
         let (lo, hi, _) = t.size_range();
-        let v = v.clamp(lo, hi).round();
+        // the magnifier's zoom goes in halves
+        let v = if t == Tool::Magnify { (v.clamp(lo, hi) * 2.0).round() / 2.0 } else { v.clamp(lo, hi).round() };
         if let Some(st) = self.styles.get_mut(&t) {
             st.size = v;
         }
@@ -1470,7 +1532,7 @@ impl Editor {
 
     fn bump_size(&mut self, dir: f32) {
         let t = if self.sel.len() == 1 { self.shape_tool(self.sel[0]) } else { self.tool };
-        let cur = if self.sel.len() == 1 { self.doc.shapes[self.sel[0]].size } else { self.style().size };
+        let cur = self.sel.first().filter(|_| self.sel.len() == 1).and_then(|&i| self.doc.shapes.get(i)).map_or(self.style().size, |s| s.size);
         let (lo, hi, _) = t.size_range();
         let step = if hi > 50.0 { 2.0 } else { 1.0 } * if self.last_shift { 5.0 } else { 1.0 };
         self.set_size((cur + dir * step).clamp(lo.min(cur), hi.max(cur)));
@@ -1487,6 +1549,9 @@ impl Editor {
             Some(Kind::Text { .. }) => Tool::Text,
             Some(Kind::Step { .. }) => Tool::Step,
             Some(Kind::Blur { .. }) => Tool::Blur,
+            Some(Kind::Measure { .. }) => Tool::Measure,
+            Some(Kind::Magnify { .. }) => Tool::Magnify,
+            Some(Kind::Emoji { .. }) => Tool::Emoji,
             _ => self.tool,
         }
     }
@@ -1553,11 +1618,17 @@ impl Editor {
     /// The finished picture of the box.
     pub fn flatten(&self) -> Option<Pic> {
         let b = self.box_ir()?;
-        Some(crate::shapes::flatten(&self.doc, b))
+        let mut p = crate::shapes::flatten(&self.doc, b);
+        if let (Some(rel), Some(r)) = (self.outline.as_ref(), self.boxr) {
+            // the box was cut to whole px: the outline is placed on those
+            let rel = crate::freeform::to_box(&crate::freeform::in_box(rel, &r), &b.f());
+            crate::freeform::cut(&mut p, &rel);
+        }
+        Some(p)
     }
 
     /// Selection outline (picture px) + handle points to show.
-    /// The selection outline + handles: only with the Select tool (the user, 20 Nov 2026: a shape just drawn with a
+    /// The selection outline + handles: only with the Select tool (20 Nov 2026: a shape just drawn with a
     /// drawing tool got a cyan box around it). The just-drawn shape stays selected (size changes go to it, a new colour
     /// is for the next shape: colour_goes_to_sel).
     pub fn sel_frame(&self) -> Option<(R, Vec<(f32, f32)>)> {
@@ -1599,7 +1670,7 @@ mod tests {
     use super::*;
     use crate::keys::KeyEv;
 
-    fn ed() -> Editor {
+    pub(super) fn ed() -> Editor {
         let mut p = Pic::new(400, 300);
         p.px.iter_mut().enumerate().for_each(|(i, v)| *v = if i % 4 == 3 { 255 } else { (i % 200) as u8 });
         Editor::new(Arc::new(p), (400.0, 300.0), Keymap::default())
@@ -1609,6 +1680,37 @@ mod tests {
     }
     fn ck(key: &str) -> KeyEv {
         KeyEv { key: key.into(), ctrl: true, ..Default::default() }
+    }
+    /// a picture from the Library (4 Dec 2026): Left / Right ask for the next picture and Delete for the trash, but
+    /// only with nothing selected and no Ctrl / Alt / Shift; a held Delete doesn't throw away a row of pictures
+    #[test]
+    fn library_browse_keys() {
+        let mut e = ed();
+        e.boxr = Some(R::new(100.0, 100.0, 100.0, 50.0));
+        e.phase = Phase::Edit;
+        e.lib_view = true;
+        e.tool = Tool::Select;
+        // a picture that wasn't opened from the Library: the arrows move the box as before
+        assert!(e.key(&k("Right")).is_empty());
+        assert_eq!(e.boxr.unwrap().x, 101.0);
+        e.lib_browse = true;
+        assert!(matches!(e.key(&k("Right"))[..], [Fx::LibStep(1)]));
+        assert!(matches!(e.key(&k("Left"))[..], [Fx::LibStep(-1)]));
+        assert!(matches!(e.key(&k("Delete"))[..], [Fx::LibDelete]));
+        // the arrow move above is an edit: Ctrl+Z takes that back first
+        assert!(e.action("undo").is_empty());
+        // nothing left to take back: Ctrl+Z brings back the picture Delete took away
+        assert!(matches!(e.action("undo")[..], [Fx::LibUndo]));
+        assert!(e.key(&KeyEv { key: "Delete".into(), repeat: true, ..Default::default() }).is_empty());
+        // Shift + arrow still moves the box (10 px), Up / Down too
+        assert!(e.key(&KeyEv { key: "Right".into(), shift: true, ..Default::default() }).is_empty());
+        assert_eq!(e.boxr.unwrap().x, 110.0);
+        // a selected shape: the arrows move it and Delete removes it, the picture stays
+        e.doc.shapes.push(Shape { kind: Kind::Step { at: (115.0, 115.0), n: 1 }, color: [255, 0, 0, 255], size: 4.0, fill: true, shadow: false });
+        e.sel = vec![0];
+        assert!(e.key(&k("Right")).is_empty());
+        assert!(e.key(&k("Delete")).iter().all(|f| !matches!(f, Fx::LibDelete)));
+        assert!(e.doc.shapes.is_empty());
     }
     /// a library picture (22 Nov 2026): only the picture, a drag draws nothing, the wheel zooms, a zoomed-in drag
     /// moves it, Crop brings the box back, and the undo steps survive closing it
@@ -1703,7 +1805,7 @@ mod tests {
 
     #[test]
     fn drag_outside_the_box_picks_a_new_one() {
-        // the user, 21 Nov 2026: a new area while one is already picked
+        // 21 Nov 2026: a new area while one is already picked
         let mut e = ed();
         pick(&mut e);
         let old = e.box_ir();
@@ -1724,7 +1826,7 @@ mod tests {
 
     #[test]
     fn area_click_does_nothing() {
-        // the user, 20 Nov 2026: in Area mode a plain click never grabs a window - still picking, no box
+        // 20 Nov 2026: in Area mode a plain click never grabs a window - still picking, no box
         let mut e = ed();
         e.windows = vec![R::new(10.0, 10.0, 100.0, 80.0)];
         e.pointer_down(20.0, 20.0, 1);
@@ -1881,7 +1983,7 @@ mod tests {
 
     #[test]
     fn review_fixes_undo_and_typing() {
-        // A5: rect + "Hi"; re-edit "Hi", empty it, Esc -> undo brings "Hi" back, the rect stays
+        // rect + "Hi"; re-edit "Hi", empty it, Esc -> undo brings "Hi" back, the rect stays
         let mut e = ed();
         pick(&mut e);
         e.key(&k("r"));
@@ -1908,7 +2010,7 @@ mod tests {
         e.key(&ck("z"));
         assert_eq!(e.doc.shapes.len(), 2, "undo brings the text back");
         assert!(matches!(&e.doc.shapes[0].kind, Kind::Rect { .. }));
-        // A9: Ctrl+Shift+B while typing is "last box", not bold
+        // Ctrl+Shift+B while typing is "last box", not bold
         e.key(&k("t"));
         e.pointer_down(180.0, 185.0, 1);
         e.pointer_up(180.0, 185.0);
@@ -1919,10 +2021,10 @@ mod tests {
         assert!(!bold(&e));
         e.key(&ck("b"));
         assert!(bold(&e));
-        // A7: Ctrl+] while typing ends the typing first (no typing into a moved index)
+        // Ctrl+] while typing ends the typing first (no typing into a moved index)
         e.key(&KeyEv { key: "[".into(), ctrl: true, ..Default::default() });
         assert!(e.typing.is_none());
-        // A6: undo after Ctrl+N is back in Edit with the box
+        // undo after Ctrl+N is back in Edit with the box
         assert_eq!(e.key(&ck("n")), vec![Fx::NewBox]);
         e.reset_box(); // what the app does for Fx::NewBox
         assert_eq!(e.phase, Phase::Pick);
@@ -1933,7 +2035,7 @@ mod tests {
 
     #[test]
     fn review_fixes_size_scale_close() {
-        // A8: a selected text grows past 40 with the select tool; a run of size changes = one undo step
+        // a selected text grows past 40 with the select tool; a run of size changes = one undo step
         let mut e = ed();
         pick(&mut e);
         e.key(&k("t"));
@@ -1957,7 +2059,7 @@ mod tests {
         e.pointer_move(104.0, 103.0);
         e.pointer_up(104.0, 103.0);
         assert_eq!(e.box_ir().unwrap().w, 400);
-        // A1: a box squeezed to nothing by the crop tool still closes with Restore (not thrown away)
+        // a box squeezed to nothing by the crop tool still closes with Restore (not thrown away)
         let mut e = ed();
         pick(&mut e);
         e.key(&k("a"));
@@ -2009,7 +2111,7 @@ mod tests {
         e.key(&KeyEv { key: "a".into(), ctrl: true, shift: true, ..Default::default() });
         assert_eq!(e.box_ir().unwrap().w, 400);
         e.key(&KeyEv { key: "Tab".into(), shift: true, ..Default::default() });
-        assert_eq!(e.mode, Mode::Screen);
+        assert_eq!(e.mode, Mode::Free);
         // copy + save, copy and stay, last box
         assert_eq!(e.key(&KeyEv { key: "Return".into(), ctrl: true, ..Default::default() }), vec![Fx::CopySave]);
         assert_eq!(e.key(&KeyEv { key: "c".into(), ctrl: true, alt: true, ..Default::default() }), vec![Fx::CopyStay]);
@@ -2060,7 +2162,7 @@ mod tests {
         // picked with Select: the colour does change it
         e.set_tool(Tool::Select);
         e.sel = vec![0];
-        e.set_color(2, PALETTE[2]);
+        e.set_color(PALETTE[2]);
         assert_eq!(e.doc.shapes[0].color, PALETTE[2]);
         assert_eq!(e.doc.shapes[1].color, PALETTE[other]);
         // text being typed takes the colour too
@@ -2068,7 +2170,7 @@ mod tests {
         e.pointer_down(130.0, 180.0, 1);
         e.pointer_up(130.0, 180.0);
         e.key(&k("H"));
-        e.set_color(3, PALETTE[3]);
+        e.set_color(PALETTE[3]);
         assert_eq!(e.doc.shapes[2].color, PALETTE[3]);
     }
 
@@ -2169,5 +2271,80 @@ mod tests {
         e.pointer_down(250.0, 50.0, 1);
         e.pointer_up(250.0, 50.0);
         assert_eq!(e.box_ir(), Some(IR { x: 200, y: 0, w: 200, h: 200 }));
+    }
+
+    /// Free shape: the drawn outline becomes the box's bounds, the outside is see-through, undo and Tab know it
+    #[test]
+    fn free_shape() {
+        let mut e = ed();
+        e.set_mode(Mode::Free);
+        // a triangle 100,100 -> 300,100 -> 100,250
+        e.pointer_down(100.0, 100.0, 1);
+        for i in 1..=20 {
+            e.pointer_move(100.0 + i as f32 * 10.0, 100.0);
+        }
+        for i in 1..=20 {
+            e.pointer_move(300.0 - i as f32 * 10.0, 100.0 + i as f32 * 7.5);
+        }
+        e.pointer_up(100.0, 250.0);
+        assert_eq!(e.phase, Phase::Edit);
+        assert_eq!(e.box_ir(), Some(IR { x: 100, y: 100, w: 200, h: 150 }));
+        assert!(e.outline.is_some());
+        let pic = e.flatten().unwrap();
+        assert_eq!(pic.at(10, 10)[3], 255);
+        assert_eq!(pic.at(190, 140), [0, 0, 0, 0]);
+        // the box moves: the outline comes along
+        e.set_tool(Tool::Select);
+        e.pointer_down(150.0, 120.0, 1);
+        e.pointer_move(160.0, 120.0);
+        e.pointer_up(160.0, 120.0);
+        assert_eq!(e.box_ir(), Some(IR { x: 110, y: 100, w: 200, h: 150 }));
+        assert_eq!(e.outline_px().unwrap()[0], (110.0, 100.0));
+        e.undo();
+        assert_eq!(e.outline_px().unwrap()[0], (100.0, 100.0));
+        // a whole-screen box is a plain rectangle again
+        e.set_mode(Mode::Screen);
+        assert_eq!(e.outline, None);
+        // Tab goes through all four
+        e.mode = Mode::Screen;
+        e.action("mode");
+        assert_eq!(e.mode, Mode::Free);
+        e.action("mode");
+        assert_eq!(e.mode, Mode::Area);
+        e.action("mode_back");
+        assert_eq!(e.mode, Mode::Free);
+    }
+
+    /// a click or a short stroke in Free shape makes no box
+    #[test]
+    fn free_shape_click() {
+        let mut e = ed();
+        e.set_mode(Mode::Free);
+        e.pointer_down(100.0, 100.0, 1);
+        e.pointer_move(102.0, 101.0);
+        e.pointer_up(102.0, 101.0);
+        assert_eq!(e.phase, Phase::Pick);
+        assert_eq!(e.boxr, None);
+        assert_eq!(e.outline, None);
+    }
+    /// a dragged corner between two pixels: the box is drawn where it's saved, and the opposite corner stays put
+    #[test] fn a_dragged_corner_is_drawn_on_whole_pixels() {
+        let mut e = ed();
+        e.set_box(R::new(100.0, 100.0, 200.0, 150.0)); e.pointer_down(100.0, 100.0, 1);
+        for i in 1..40 { e.pointer_move(100.0 + i as f32 * 0.37, 100.0 + i as f32 * 0.61); let b = e.box_shown().unwrap(); assert_eq!((b, b.r(), b.b()), (e.box_ir().unwrap().f(), 300.0, 250.0)); }
+    }
+    /// 23 Dec 2026: Ctrl+Tab out of an empty text picked a shape that wasn't there any more, and Ctrl+D closed Lasso
+    #[test]
+    fn the_next_shape_after_an_empty_text() {
+        let mut e = ed();
+        e.set_box(R::new(100.0, 100.0, 400.0, 300.0));
+        e.set_tool(Tool::Text);
+        e.pointer_down(200.0, 200.0, 1);
+        e.pointer_up(200.0, 200.0);
+        assert!(e.typing.is_some());
+        e.action("next_shape");
+        assert!(e.sel.iter().all(|&i| i < e.doc.shapes.len()), "{:?}", e.sel);
+        e.action("duplicate");
+        e.action("front");
     }
 }

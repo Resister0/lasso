@@ -53,6 +53,29 @@ fn pipe_to(cmd: &[&str], data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Text from the clipboard. `done` runs later on the event loop; None = no text there.
+pub fn read_text(done: impl FnOnce(Option<String>) + Send + 'static) {
+    #[cfg(target_os = "linux")]
+    {
+        let types = crate::wl::clipboard_types();
+        if let Some(m) = TEXT_MIMES.iter().find(|m| types.iter().any(|t| t == *m)) {
+            crate::wl::read_clipboard(m, move |b| done(String::from_utf8(b).ok()));
+            return;
+        }
+        std::thread::spawn(move || {
+            let run = |cmd: &str, args: &[&str]| std::process::Command::new(cmd).args(args).output().ok().filter(|o| o.status.success());
+            let out = run("wl-paste", &["--no-newline"]).or_else(|| run("xclip", &["-selection", "clipboard", "-o"]));
+            let text = out.and_then(|o| String::from_utf8(o.stdout).ok());
+            let _ = slint::invoke_from_event_loop(move || done(text));
+        });
+    }
+    #[cfg(windows)]
+    {
+        let text = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok());
+        let _ = slint::invoke_from_event_loop(move || done(text));
+    }
+}
+
 /// A picture from the clipboard (PNG / JPEG / WebP, or a copied picture file). `done` runs later on the event loop.
 pub fn read_image(done: impl FnOnce(Result<Pic, String>) + Send + 'static) {
     #[cfg(target_os = "linux")]

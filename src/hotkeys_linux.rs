@@ -1,8 +1,8 @@
 //! Global hotkeys through the XDG GlobalShortcuts portal (Wayland gives apps no key hooks). Copied from Aimdot's
 //! overlay/src/linux/hotkeys.rs (itself Echo's hotkey_linux.rs approach), changed for Lasso's 5 keys.
 //!
-//! the user, 13 Nov 2026: "prevent KDE keys until the user requires it, same rules as aimdot and echo" - this
-//! thread is only started once the user turns global hotkeys ON in Settings (config `hotkeys=1`). Before that:
+//! 13 Nov 2026: no KDE shortcut dialog until you want hotkeys, the same rule as Aimdot and Echo - this
+//! thread is only started once you turn global hotkeys ON in Settings (config `hotkeys=1`). Before that:
 //! the tray icon and `lasso --region` (bound in the desktop's own shortcut settings) work.
 //!
 //! KDE owns the key after the first confirmation (System Settings > Shortcuts > Lasso); the keys KDE really uses

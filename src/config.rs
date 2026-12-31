@@ -7,16 +7,22 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("enter_does", "copy"),
     // the picture always goes to the clipboard when done
     ("always_copy", "1"),
+    // quit Lasso after a copy or a save (quitafter.rs); the next start with a command starts a fresh one
+    ("quit_after", "0"),
     ("save_dir", ""),
     ("name_pattern", "Lasso {yyyy}-{MM}-{dd} {HH}.{mm}.{ss}"),
     ("format", "png"),
+    // what the colour picker copies: hex (#14a38b) | rgb | hsl
+    ("colour_format", "hex"),
     ("delay", "0"),
+    // the Settings / Library window's size: 0 = Auto (bigger on big screens), else a percent (uiscale.rs)
+    ("ui_scale", "0"),
     ("pointer", "0"),
     // dark | light | system
     ("theme", "system"),
     // teal (Lasso, default) | blue | purple | coral (Aimdot) | pink | amber
     ("accent", "teal"),
-    // global hotkeys: off until the user turns them on (no KDE dialog out of nowhere - the user, 13 Nov 2026)
+    // global hotkeys: off until the user turns them on (no KDE dialog out of nowhere - 13 Nov 2026)
     ("hotkeys", "0"),
     ("hk.region", "Ctrl+Shift+Print"),
     ("hk.full", "Ctrl+Print"),
@@ -40,7 +46,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     // shrink pictures over 10 MB (Discord's free limit) on copy / save / link
     ("fits_discord", "1"),
     ("remember_tool", "0"),
-    // the zoomed pixel box next to the mouse while picking (the user, 20 Nov 2026: ugly -> off by default)
+    // the zoomed pixel box next to the mouse while picking (20 Nov 2026: looked bad, so off by default)
     ("magnifier", "0"),
     // the buttons under the box, in order (Settings > Capture; keys.rs BAR_ACTIONS has every possible one). Pin not
     // in by default (Ctrl+T and the corner thumbnail still pin) - 21 Nov 2026
@@ -51,8 +57,10 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("library_keep", "used"),
     ("last_tool", "arrow"),
     ("hidden_tools", ""),
-    // the tool strip's order (tool ids, comma separated; empty = the default order)
+    // the bar's tool order (tool ids, comma separated; empty = the default order)
     ("tool_order", ""),
+    // the colour panel's own colours: "ff2d95,7c5cff"
+    ("my_colours", ""),
     // library edits: replace the saved file (keep the original in the library) or save a new copy
     ("edits_as_copy", "0"),
     ("thumb_after_full", "1"),
@@ -64,11 +72,22 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("library_group", "day"),
     // "Also show in Echo": every saved picture also goes into Echo's Screenshots folder (echo_link.rs; 22 Nov 2026)
     ("echo_shots", "0"),
+    // game screenshots in the Library (26 Nov 2026): Steam's + added folders, shown only (gamepics.rs)
+    ("steam_shots", "0"),
+    ("game_dirs", ""),
+    ("backup_captures", "0"),
+    ("backup_games", "0"),
+    ("backup_ec", "0"),
 ];
 
 #[derive(Clone, Debug, Default)]
 pub struct Config {
     pub v: BTreeMap<String, String>,
+}
+
+/// any line of a settings file in there
+fn has_settings(s: &str) -> bool {
+    s.lines().any(|l| l.trim().split_once('=').is_some_and(|(k, _)| DEFAULTS.iter().any(|d| d.0 == k.trim())))
 }
 
 impl Config {
@@ -81,8 +100,15 @@ impl Config {
         for (k, v) in DEFAULTS {
             c.v.insert(k.to_string(), v.to_string());
         }
-        if let Ok(s) = std::fs::read_to_string(Self::path()) {
+        // an empty file or one full of zeros (the power went while it was written) is no settings file either
+        if let Some(s) = std::fs::read_to_string(Self::path()).ok().filter(|s| has_settings(s)) {
             c.merge_text(&s);
+        } else {
+            // no settings but captures from before (the uninstaller takes the settings and leaves the library): the limits
+            // they were kept with are gone too, and the usual ones would delete the old captures at the first start
+            let (count, days) = crate::library::limits_for(crate::library::reach());
+            c.set("keep_count", count.to_string());
+            c.set("keep_days", days.to_string());
         }
         c
     }
@@ -110,7 +136,9 @@ impl Config {
     pub fn save(&self) {
         let p = Self::path();
         let tmp = p.with_extension("ini.tmp");
-        if std::fs::write(&tmp, self.text()).is_ok() {
+        // on the disk before it takes the old one's place
+        let written = std::fs::File::create(&tmp).and_then(|mut f| std::io::Write::write_all(&mut f, self.text().as_bytes()).and_then(|_| f.sync_all()));
+        if written.is_ok() {
             let _ = std::fs::rename(&tmp, &p);
         }
     }
@@ -151,7 +179,7 @@ impl Config {
         crate::theme::palette(&self.theme_id(), self.get("ui_accent"), self.get("ui_bg"), || !crate::platform_theme_dark())
     }
 
-    /// The tool strip's order: the user's list first, any tool missing from it after (in the default order)
+    /// The bar's tool order: the user's list first, any tool missing from it after (in the default order)
     pub fn tool_order(&self) -> Vec<crate::shapes::Tool> {
         let mut v: Vec<crate::shapes::Tool> = vec![];
         for id in self.get("tool_order").split(',') {
@@ -177,4 +205,16 @@ impl Config {
 
 pub fn color(h: u32) -> slint::Color {
     slint::Color::from_rgb_u8((h >> 16) as u8, (h >> 8) as u8, h as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn an_empty_or_zeroed_file_is_no_settings_file() {
+        assert!(super::has_settings("# Lasso\nkeep_count = 9000\n"));
+        assert!(super::has_settings("\u{feff}\nkeep_days=0"));
+        for bad in ["", "\n\n", "\0\0\0\0", "# only a comment\n"] {
+            assert!(!super::has_settings(bad), "{bad:?}");
+        }
+    }
 }

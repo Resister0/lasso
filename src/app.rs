@@ -2,16 +2,33 @@
 //! popups. Runs on Slint's event loop (Lasso's layer-shell platform on KDE, winit elsewhere).
 
 use crate::config::Config;
-use crate::editor::{Editor, Fx, Mode, Phase, View, PALETTE};
+use crate::editor::{Editor, Fx, Mode, Phase, View};
 use crate::keys::{self, KeyEv, Keymap};
 use crate::library;
 use crate::shapes::{Kind, Pic, Tool, R};
-use crate::{Hello, Overlay, Pin, RestorePopup, ScrollPopup, Thumb};
+use crate::{FlyCatch, Flyout, Hello, Overlay, Pin, RestorePopup, ScrollPopup, Thumb};
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Instant;
+
+mod dock;
+mod live;
+use live::LivePic;
+
+/// The monitor the Library asked for: "<name>" or "<name>@<x>,<y>" (the Library window's centre, physical pixels).
+/// Windows' names never matched (winit "\\.\DISPLAY1" vs Lasso's "monitor 1", 24 Nov 2026: a double-click opened the
+/// picture on the other monitor), so the point decides when the name doesn't. On Windows x / y = the physical origin.
+pub fn out_for(outs: &[OutInfo], want: &str) -> Option<usize> {
+    let (name, at) = want.rsplit_once('@').unwrap_or((want, ""));
+    if let Some(i) = outs.iter().position(|o| !name.is_empty() && o.name == name) {
+        return Some(i);
+    }
+    let (px, py) = at.split_once(',')?;
+    let (px, py): (i32, i32) = (px.trim().parse().ok()?, py.trim().parse().ok()?);
+    outs.iter().position(|o| px >= o.x && px < o.x + o.pw && py >= o.y && py < o.y + o.ph)
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct OutInfo {
@@ -45,8 +62,8 @@ struct Out {
     shown: bool,
     /// the picture the darkened copy (bg-dim) was made from (Arc pointer; 0 = none)
     dim_src: usize,
-    /// the shape shown as the small live picture while dragged (the layer then holds the other shapes)
-    live_idx: Option<usize>,
+    /// the shapes shown as the small live picture while dragged (the layer then holds the others)
+    live_idx: Vec<usize>,
     /// the selection handles, changed in place (a new model on every move made Slint repaint every bar after them)
     handles: Rc<VecModel<crate::Pt>>,
 }
@@ -64,6 +81,113 @@ struct PinWin {
     through: bool,
 }
 
+/// The tray flyout: the latest captures (their library ids, in the order shown) + the see-through click catchers
+/// behind it on every monitor (Linux)
+struct FlyWin {
+    f: Flyout,
+    win: u32,
+    /// per picture: a library id, or a game screenshot's file (gamepics.rs)
+    ids: Vec<FlyItem>,
+    catchers: Vec<FlyCatch>,
+    dragging: bool,
+}
+
+#[derive(Clone)]
+enum FlyItem {
+    Lib(String),
+    File(std::path::PathBuf),
+}
+
+/// Rows of pictures that fill `width` exactly, each row about `target` high (Google-Photos style): pictures keep
+/// their shape. In: (w, h) per picture. Out: (x, y, w, h) per picture + the height of all rows.
+pub fn flyout_rows(sizes: &[(u32, u32)], width: f32, target: f32, gap: f32) -> (Vec<(f32, f32, f32, f32)>, f32) {
+    let mut out = vec![];
+    let mut y = 0.0;
+    let mut row: Vec<f32> = vec![];
+    let flush = |row: &mut Vec<f32>, h: f32, y: &mut f32, out: &mut Vec<(f32, f32, f32, f32)>| {
+        let mut x = 0.0;
+        for ar in row.drain(..) {
+            let w = (h * ar).floor();
+            out.push((x, *y, w, h.round()));
+            x += w + gap;
+        }
+        *y += h.round() + gap;
+    };
+    for &(w, h) in sizes {
+        // very tall or very wide pictures are shown as if they were less extreme (cropped a little by "cover")
+        row.push((w.max(1) as f32 / h.max(1) as f32).clamp(0.75, 3.2));
+        let sum: f32 = row.iter().sum();
+        let h = (width - gap * (row.len() - 1) as f32) / sum;
+        if h <= target {
+            flush(&mut row, h, &mut y, &mut out);
+        }
+    }
+    if !row.is_empty() {
+        flush(&mut row, target, &mut y, &mut out);
+    }
+    (out, (y - gap).max(0.0))
+}
+
+/// A rounded box filled with a 135-degree gradient (Slint's software renderer draws gradients with square corners):
+/// `w` x `h` px, corner radius `r`, colour stops (position 0..1, colour). Edges are smoothed.
+pub fn rounded_gradient(w: u32, h: u32, r: f32, stops: &[(f32, slint::Color)]) -> Image {
+    let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
+    let (wf, hf) = (w as f32, h as f32);
+    let px = buf.make_mut_slice();
+    for y in 0..h {
+        for x in 0..w {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            // CSS 135deg: top-left -> bottom-right
+            let t = ((fx + fy) / (wf + hf)).clamp(0.0, 1.0);
+            let mut c = stops[0].1;
+            for pair in stops.windows(2) {
+                let ((a, ca), (b, cb)) = (pair[0], pair[1]);
+                if t >= a && t <= b {
+                    let k = if b > a { (t - a) / (b - a) } else { 0.0 };
+                    let mix = |p: u8, q: u8| (p as f32 + (q as f32 - p as f32) * k).round() as u8;
+                    c = slint::Color::from_argb_u8(255, mix(ca.red(), cb.red()), mix(ca.green(), cb.green()), mix(ca.blue(), cb.blue()));
+                }
+            }
+            if t > stops[stops.len() - 1].0 {
+                c = stops[stops.len() - 1].1;
+            }
+            // distance outside the rounded corner -> coverage
+            let dx = (r - fx).max(fx - (wf - r)).max(0.0);
+            let dy = (r - fy).max(fy - (hf - r)).max(0.0);
+            let cover = if dx > 0.0 && dy > 0.0 { (r + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0) } else { 1.0 };
+            let a = (cover * 255.0).round() as u8;
+            px[(y * w + x) as usize] = Rgba8Pixel { r: c.red(), g: c.green(), b: c.blue(), a };
+        }
+    }
+    Image::from_rgba8(buf)
+}
+
+/// "3 min", "2 h", "yesterday", "5 days" - how long ago a capture was made
+fn ago(secs: i64) -> String {
+    match secs {
+        s if s < 60 => "just now".into(),
+        s if s < 3600 => format!("{} min", s / 60),
+        s if s < 86400 => format!("{} h", s / 3600),
+        s if s < 2 * 86400 => "yesterday".into(),
+        s => format!("{} days", s / 86400),
+    }
+}
+
+/// The "capture an area" hotkey as the user sees it ("" = none): KDE's own shortcut on Linux, Lasso's on Windows
+fn region_key_label(cfg: &Config) -> String {
+    #[cfg(target_os = "linux")]
+    if let Ok(s) = std::fs::read_to_string(crate::paths::config_dir().join("kde_keys.txt")) {
+        if let Some(v) = s.lines().find_map(|l| l.strip_prefix("region=")) {
+            return v.trim().to_string();
+        }
+    }
+    if cfg.on("hotkeys") {
+        cfg.get("hk.region").to_string()
+    } else {
+        String::new()
+    }
+}
+
 /// The corner thumbnail after a capture (quick access overlay): drag out, copy, save, pin, edit, delete
 struct ThumbWin {
     t: Thumb,
@@ -77,8 +201,8 @@ struct ThumbWin {
 }
 
 /// One monitor's part of the editor's picture, in physical px (= its place on the joined screen). A capture over
-/// several monitors is ONE picture with ONE box (the user, 21 Nov 2026: "drag a screenshot between two monitors ...
-/// like Lightshot"); every monitor's frozen screen shows its part of it. A library picture: one part at 0, 0.
+/// several monitors is ONE picture with ONE box (21 Nov 2026: a box can be dragged across two monitors);
+/// every monitor's frozen screen shows its part of it. A library picture: one part at 0, 0.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Part {
     key: u32,
@@ -86,6 +210,18 @@ struct Part {
     y: f32,
     w: f32,
     h: f32,
+}
+
+/// The parts whose monitor has another number now go to a free one of the same size. outs = number, width, height
+fn replug(parts: &mut [Part], outs: &[(u32, f32, f32)]) {
+    for i in 0..parts.len() {
+        if outs.iter().any(|o| o.0 == parts[i].key) {
+            continue;
+        }
+        if let Some(o) = outs.iter().find(|o| (o.1, o.2) == (parts[i].w, parts[i].h) && parts.iter().all(|p| p.key != o.0)) {
+            parts[i].key = o.0;
+        }
+    }
 }
 
 /// What one capture is: library id + where it came from (for "replace the saved file")
@@ -113,14 +249,18 @@ pub struct App {
     outs: Vec<Out>,
     /// the one editor of the frozen screen(s)
     ed: Option<Editor>,
+    /// what Delete in a Library picture put in the trash, newest last (Ctrl+Z puts it back and opens it again)
+    lib_trash: Vec<(String, crate::undo::Step)>,
     /// where each monitor showing it sits in its picture
     parts: Vec<Part>,
     /// the last pointer move (joined-screen px): the same again is skipped
     last_move: (f32, f32),
+    /// the monitor of a mouse move that isn't on the screen yet (`frame` brings it there)
+    moved: Option<usize>,
     /// made once for every monitor: the drawn layer ((picture, version), image), the shapes under a dragged one
     /// (its index), the darkened picture (picture)
     layer_img: Option<((usize, u64), Image)>,
-    rest_img: Option<(usize, Image)>,
+    rest_img: Option<(Vec<usize>, Option<Image>)>,
     dim_img: Option<(usize, Image)>,
     /// the monitor the pointer is on (bars + popups without a box, Full screenshot of "this monitor")
     active: usize,
@@ -133,17 +273,18 @@ pub struct App {
     hello: Option<Hello>,
     scrolling: Option<Scrolling>,
     thumb: Option<ThumbWin>,
+    /// the tray flyout (left-click on the tray icon) and when it last closed
+    fly: Option<FlyWin>,
+    fly_closed: Option<Instant>,
+    fly_timer: slint::Timer,
     /// the last finished capture (id, saved files, when) for the "Delete the last capture" key
     last_out: Option<(String, Vec<String>, std::time::Instant)>,
     thumb_timer: slint::Timer,
     toast_timer: slint::Timer,
     delay_timer: slint::Timer,
     me: Weak<RefCell<App>>,
-    tools_model: ModelRc<crate::ToolItem>,
-    /// the bar under the box (built on start / settings change only - a model set every frame repaints everything)
-    bar_model: ModelRc<crate::BarItem>,
-    /// the same for a library picture: "Save as a copy" before Done (22 Nov 2026)
-    bar_model_lib: ModelRc<crate::BarItem>,
+    /// the bar under the box
+    dock: dock::Dock,
     /// the next library picture / file opens on this monitor (its name), not where the mouse last was over Lasso
     want_out: Option<String>,
     pub on_tray_changed: Option<Box<dyn Fn(Option<i64>)>>,
@@ -155,7 +296,7 @@ pub struct App {
 
 pub type AppRc = Rc<RefCell<App>>;
 
-const TOOL_ICONS: [&str; 13] = [
+const TOOL_ICONS: [&str; 16] = [
     "M4 4l7 17l2.5-7.5L21 11z",
     "M6 2v4M2 6h4M6 6l3 3M14 4h6v6M20 14v6h-6M10 20H4v-6",
     "M3 21c3-1 4-3 6-6s5-9 8-10s3 2 1 4s-7 5-9 8s-1 4 2 3",
@@ -169,8 +310,41 @@ const TOOL_ICONS: [&str; 13] = [
     "M3 3h6v6H3zM15 3h6v6h-6zM9 9h6v6H9zM3 15h6v6H3zM15 15h6v6h-6z",
     "M8 12a4 4 0 1 0 8 0a4 4 0 1 0-8 0zM12 2v3M12 19v3M2 12h3M19 12h3",
     "M2 22l1-1h3l9-9M3 21v-3l9-9M15 6l3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3z",
+    // ruler: a slanted bar with marks
+    "M3 17L17 3l4 4L7 21zM7 13l2 2M10 10l2 2M13 7l2 2",
+    // magnifier: the same lens with a plus as Tidy's Look closer
+    "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM20 20l-4-4M11 8v6M8 11h6",
+    // emoji: a smiling face
+    "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0zM8 14a4.5 4.5 0 0 0 8 0M9 9h.1M15 9h.1",
 ];
 const OCR_ICON: &str = "M4 7V4h16v3M9 20h6M12 4v16M3 14h4M17 14h4";
+// three finder squares and a few dots, like a QR code
+const QR_ICON: &str = "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 18h2v2h-2zM14 18h2v2h-2zM18 14h2v2h-2z";
+
+/// What the text read from the box is for
+#[derive(Clone, Copy, PartialEq)]
+enum Read {
+    Copy,
+    Redact,
+    Translate,
+}
+
+/// The Emoji tool's row: every stamp as a small picture, made once
+fn emoji_model() -> ModelRc<crate::EmojiItem> {
+    thread_local! {
+        static M: ModelRc<crate::EmojiItem> = ModelRc::new(VecModel::from(
+            crate::marks::EMOJI
+                .iter()
+                .filter_map(|(id, _)| {
+                    let p = crate::marks::emoji_pic(id)?;
+                    let img = Image::from_rgba8_premultiplied(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&p.px, p.w, p.h));
+                    Some(crate::EmojiItem { id: sh(*id), pic: img })
+                })
+                .collect::<Vec<_>>(),
+        ));
+    }
+    M.with(|m| m.clone())
+}
 
 fn sh(s: impl Into<SharedString>) -> SharedString {
     s.into()
@@ -206,8 +380,10 @@ impl App {
             cfg,
             outs: vec![],
             ed: None,
+            lib_trash: vec![],
             parts: vec![],
             last_move: (-1.0, -1.0),
+            moved: None,
             layer_img: None,
             rest_img: None,
             dim_img: None,
@@ -220,14 +396,15 @@ impl App {
             hello: None,
             scrolling: None,
             thumb: None,
+            fly: None,
+            fly_closed: None,
+            fly_timer: slint::Timer::default(),
             last_out: None,
             thumb_timer: slint::Timer::default(),
             toast_timer: slint::Timer::default(),
             delay_timer: slint::Timer::default(),
             me: Weak::new(),
-            tools_model: ModelRc::new(VecModel::<crate::ToolItem>::default()),
-            bar_model: ModelRc::new(VecModel::<crate::BarItem>::default()),
-            bar_model_lib: ModelRc::new(VecModel::<crate::BarItem>::default()),
+            dock: Default::default(),
             want_out: None,
             on_tray_changed: None,
             keymap,
@@ -235,49 +412,22 @@ impl App {
             last_box: None,
         }));
         app.borrow_mut().me = Rc::downgrade(&app);
-        app.borrow_mut().rebuild_tools();
+        {
+            let a = &mut *app.borrow_mut();
+            a.dock.rebuild(&a.cfg, &a.keymap);
+        }
         app
-    }
-
-    fn rebuild_tools(&mut self) {
-        let hidden: Vec<String> = self.cfg.get("hidden_tools").split(',').map(|s| s.trim().to_string()).collect();
-        let mut v = vec![];
-        for t in self.cfg.tool_order().iter() {
-            let i = t.index();
-            if hidden.contains(&t.id().to_string()) && *t != Tool::Select {
-                continue;
-            }
-            v.push(crate::ToolItem {
-                id: sh(t.id()),
-                icon: sh(TOOL_ICONS[i]),
-                key: sh(self.keymap.first(t.id())),
-                name: sh(format!("{}  ·  {}", t.name(), self.keymap.all(t.id()))),
-                sep: matches!(t, Tool::Pen | Tool::Blur),
-            });
-        }
-        v.push(crate::ToolItem { id: sh("copy_text"), icon: sh(OCR_ICON), key: sh(self.keymap.first("copy_text").replace("Ctrl ", "")), name: sh("Copy text (OCR)"), sep: false });
-        self.tools_model = ModelRc::new(VecModel::from(v));
-        let item = |id: &str| crate::BarItem { id: sh(id), text: sh(keys::bar_text(id)), kbd: sh(self.keymap.first(id)) };
-        let ids = keys::bar_list(self.cfg.get("bar"));
-        self.bar_model = ModelRc::new(VecModel::from(ids.iter().map(|id| item(id)).collect::<Vec<_>>()));
-        // a library picture also gets "Save as a copy" (before Done) unless the bar has it already
-        let mut lib = ids.clone();
-        if !lib.contains(&"save_copy") {
-            let at = lib.iter().position(|id| *id == "done").unwrap_or(lib.len());
-            lib.insert(at, "save_copy");
-        }
-        self.bar_model_lib = ModelRc::new(VecModel::from(lib.iter().map(|id| item(id)).collect::<Vec<_>>()));
     }
 
     pub fn reload_config(&mut self) {
         self.cfg = Config::load();
+        crate::share::backup::kick();
         self.keymap = self.cfg.keymap();
-        self.rebuild_tools();
+        self.dock.rebuild(&self.cfg, &self.keymap);
         let dark = self.cfg.dark();
         for o in &self.outs {
             crate::set_bars_look(&o.comp.global::<crate::B>(), dark);
-            o.comp.set_tools(self.tools_model.clone());
-            o.comp.set_bar_items(self.bar_model.clone());
+            self.dock.dress(&o.comp);
         }
         crate::log::line("app", "settings reloaded");
     }
@@ -305,7 +455,9 @@ impl App {
         }
         self.outs.retain(|o| infos.iter().any(|i| i.key == o.info.key && i.pw == o.info.pw && i.ph == o.info.ph));
         for info in infos {
-            if self.outs.iter().any(|o| o.info.key == info.key) {
+            if let Some(o) = self.outs.iter_mut().find(|o| o.info.key == info.key) {
+                // moved or scaled in the system's settings: its old place stayed until a restart
+                o.info = info;
                 continue;
             }
             match self.make_overlay(&info) {
@@ -318,7 +470,7 @@ impl App {
                         let (w, h, sc) = (info.pw as u32, info.ph as u32, info.scale());
                         slint::Timer::single_shot(std::time::Duration::from_millis(300), move || crate::wl::prewarm(win, w, h, sc));
                     }
-                    self.outs.push(Out { info, comp, win, layer_ver: 0, shown: false, dim_src: 0, live_idx: None, handles });
+                    self.outs.push(Out { info, comp, win, layer_ver: 0, shown: false, dim_src: 0, live_idx: vec![], handles });
                 }
                 Err(e) => crate::log::line("app", &format!("overlay: {e}")),
             }
@@ -338,11 +490,7 @@ impl App {
         let (comp, win) = (Overlay::new().map_err(|e| e.to_string())?, 0u32);
         let _ = info;
         crate::set_bars_look(&comp.global::<crate::B>(), self.cfg.dark());
-        comp.set_tools(self.tools_model.clone());
-        let pal: Vec<slint::Color> = PALETTE.iter().map(|c| slint::Color::from_argb_u8(255, c[0], c[1], c[2])).collect();
-        comp.set_palette(ModelRc::new(VecModel::from(pal)));
-        comp.set_link_on(true);
-        comp.set_bar_items(self.bar_model.clone());
+        self.dock.dress(&comp);
         let key = info.key;
         let me = self.me.clone();
         let with = move |f: &dyn Fn(&mut App, usize)| {
@@ -364,12 +512,16 @@ impl App {
         let w = with.clone();
         comp.on_canvas_wheel(move |x, y, d| w(&|a, i| a.wheel(i, x, y, d)));
         let w = with.clone();
-        comp.on_cmd(move |c| {
-            let c = c.to_string();
-            w(&|a, i| a.command(i, &c))
-        });
+        comp.on_cmd(move |c| w(&|a, i| a.command(i, &c)));
+        let dk = comp.global::<crate::Dk>();
         let w = with.clone();
-        comp.on_size_set(move |v| w(&|a, i| a.size_set(i, v)));
+        dk.on_cmd(move |c| w(&|a, i| a.command(i, &c)));
+        let w = with.clone();
+        dk.on_size(move |v| w(&|a, i| a.size_set(i, v)));
+        let w = with.clone();
+        dk.on_pick_field(move |s, v| w(&|a, i| a.dock_pick(i, None, Some((s, v)))));
+        let w = with.clone();
+        dk.on_pick_hue(move |h| w(&|a, i| a.dock_pick(i, Some(h), None)));
         let me2 = self.me.clone();
         let phys: Rc<RefCell<Option<char>>> = Rc::new(RefCell::new(None));
         let ph2 = phys.clone();
@@ -411,6 +563,7 @@ impl App {
         if self.showing || self.scrolling.is_some() {
             return;
         }
+        self.hide_flyout();
         let delay = if with_delay { self.cfg.num("delay").clamp(0, 30) } else { 0 };
         if delay > 0 {
             let me = self.me.clone();
@@ -437,7 +590,7 @@ impl App {
         };
         let t_grab = t0.elapsed();
         let keymap = self.keymap.clone();
-        // the user, 20 Nov 2026: a drag in the middle of a fresh box must not draw - start with Select (drag = move the
+        // 20 Nov 2026: a drag in the middle of a fresh box must not draw - start with Select (drag = move the
         // box); drawing starts once a tool is picked (button or key). "Start with the last tool" is the opt-in.
         let tool = if self.cfg.on("remember_tool") { Tool::from_id(self.cfg.get("last_tool")).unwrap_or(Tool::Select) } else { Tool::Select };
         // a monitor without a new picture must not show the previous capture
@@ -457,8 +610,8 @@ impl App {
         }
         // every monitor in ONE picture, each at its own pixels (a box can go from one to the other), plus a lighter
         // copy (picking) and a darker one (outside the box), made in row bands on every core: the first frame then only
-        // copies pixels and the UI thread copies nothing (the user, 20 Nov 2026: "the time from the key to the UI is
-        // quite slow"). One monitor: its own picture, as before.
+        // copies pixels and the UI thread copies nothing (20 Nov 2026: the time from the key to the frozen screen was too
+        // slow). One monitor: its own picture, as before.
         let (parts, w, h) = span_layout(&got);
         let (pic, [plain, light, dark]) = stitch_parts(&parts, w, h, shots);
         let pic = Arc::new(pic);
@@ -692,7 +845,7 @@ impl App {
             o.comp.set_layer(Image::default());
             o.comp.set_mag(Image::default());
             o.layer_ver = 0;
-            o.live_idx = None;
+            o.live_idx.clear();
         }
         self.layer_img = None;
         self.rest_img = None;
@@ -716,6 +869,14 @@ impl App {
     fn settle_all(&mut self) {
         if let Some(e) = self.ed.as_mut() {
             e.settle();
+        }
+    }
+
+    /// Quit with a picture open: what was drawn on it goes to the library like after Esc
+    pub fn keep_open_picture(&mut self) {
+        if self.showing {
+            self.settle_all();
+            self.store_async(false);
         }
     }
 
@@ -785,6 +946,12 @@ impl App {
         }
         if self.has_restore().is_some() {
             self.prepare();
+            // a monitor that was off or unplugged comes back under a new number: nothing was shown, and every capture key
+            // was dead because Lasso thought it was
+            let outs: Vec<(u32, f32, f32)> = self.outs.iter().map(|o| (o.info.key, o.info.pw as f32, o.info.ph as f32)).collect();
+            replug(&mut self.parts, &outs);
+        }
+        if self.has_restore().is_some() && self.parts.iter().any(|p| self.outs.iter().any(|o| o.info.key == p.key)) {
             self.settle_all();
             if let Some(e) = self.ed.as_ref() {
                 let img = rgba_image(&e.doc.base);
@@ -869,6 +1036,7 @@ impl App {
             boxr,
             shapes,
             mode: Some(e.mode),
+            outline: e.outline.clone(),
             output: out_i.map(|i| self.outs[i].info.name.clone()).unwrap_or_default(),
             saved: sess.saved.clone(),
             source: sess.source.clone(),
@@ -915,9 +1083,9 @@ impl App {
 
     /// A new editor on the frozen screen(s): `parts` = where each monitor showing it sits in its picture
     fn set_editor(&mut self, ed: Editor, parts: Vec<Part>) {
-        let bar = if ed.lib_view { self.bar_model_lib.clone() } else { self.bar_model.clone() };
+        self.dock.close();
         for o in &self.outs {
-            o.comp.set_bar_items(bar.clone());
+            self.dock.buttons(&o.comp, ed.lib_view);
         }
         self.ed = Some(ed);
         self.parts = parts;
@@ -927,7 +1095,7 @@ impl App {
         self.dim_img = None;
         for o in self.outs.iter_mut() {
             o.layer_ver = 0;
-            o.live_idx = None;
+            o.live_idx.clear();
         }
     }
 
@@ -1021,8 +1189,13 @@ impl App {
         if kind == 1 {
             self.last_move = g;
         }
+        let cf = crate::colour::Fmt::from_cfg(self.cfg.get("colour_format"));
+        if kind == 0 {
+            self.dock.close();
+        }
         let Some(ed) = self.ed.as_mut() else { return };
         ed.ui_scale = sc;
+        ed.colour_fmt = cf;
         let fx = match kind {
             0 => ed.pointer_down(g.0, g.1, button as u8),
             1 => {
@@ -1032,11 +1205,13 @@ impl App {
             2 => ed.pointer_up(g.0, g.1),
             _ => ed.double_click(g.0, g.1),
         };
-        let t = Instant::now();
-        self.sync_all();
-        if kind == 1 && std::env::var_os("LASSO_DEBUG_WL").is_some() {
-            crate::log::line("app", &format!("move sync {} us", t.elapsed().as_micros()));
+        if crate::app::live::by_frame() {
+            self.moved = Some(i);
+            if kind == 1 {
+                return;
+            }
         }
+        self.sync_all();
         self.cursor(i);
         self.run_fx(i, fx);
     }
@@ -1046,17 +1221,21 @@ impl App {
         if let Some(ed) = self.ed.as_mut() {
             ed.wheel(g.0, g.1, -d);
         }
-        self.sync_all();
+        self.sync_soon(i);
     }
 
-    fn size_set(&mut self, _i: usize, v: f32) {
+    fn size_set(&mut self, i: usize, v: f32) {
         if let Some(ed) = self.ed.as_mut() {
             ed.set_size(v);
         }
-        self.sync_all();
+        self.sync_soon(i);
     }
 
     fn command(&mut self, i: usize, c: &str) {
+        let c = self.main_or(c);
+        if self.dock_command(i, c) {
+            return;
+        }
         let fx = {
             let Some(ed) = self.ed.as_mut() else { return };
             if let Some(m) = c.strip_prefix("mode:") {
@@ -1080,9 +1259,14 @@ impl App {
             return;
         }
         // Esc acts on its RELEASE: closing on the press gave the key-up (or a synthetic press) to the app behind -
-        // a full-screen browser left full screen, games react to Esc going up (the user, 21 Nov 2026)
+        // a full-screen browser left full screen, games react to Esc going up (21 Nov 2026)
         let Some(ev) = esc_gate(&mut self.esc_down, ev, pressed) else { return };
+        if (pressed || ev.is("Escape")) && self.dock_key(i, &ev) {
+            return;
+        }
+        let cf = crate::colour::Fmt::from_cfg(self.cfg.get("colour_format"));
         let Some(ed) = self.ed.as_mut() else { return };
+        ed.colour_fmt = cf;
         if !pressed && !ev.is("Escape") {
             ed.key_up(&ev);
             return;
@@ -1094,6 +1278,12 @@ impl App {
     }
 
     pub fn key_for_win(&mut self, win: u32, ev: KeyEv, pressed: bool) {
+        if self.fly.as_ref().is_some_and(|f| f.win == win) {
+            if pressed && (ev.is("Escape") || (ev.ctrl && ev.is("w"))) {
+                self.hide_flyout();
+            }
+            return;
+        }
         if let Some(p) = self.pins.iter().position(|p| p.win == win) {
             if pressed && ev.plain() && (ev.is("t") || (!ev.key.is_ascii() && ev.phys == Some('t'))) {
                 // T: click-through (pin a map / build order over a game); see-through follows Ctrl+wheel
@@ -1145,7 +1335,7 @@ impl App {
         if let Some(i) = self.outs.iter().position(|o| o.win == win) {
             if self.ed.is_some() {
                 self.outs[i].layer_ver = 0;
-                self.outs[i].live_idx = None;
+                self.outs[i].live_idx.clear();
                 self.sync_all();
             }
         }
@@ -1158,53 +1348,7 @@ impl App {
         }
     }
 
-    fn cursor(&self, i: usize) {
-        #[cfg(target_os = "linux")]
-        {
-            let o = &self.outs[i];
-            let Some(e) = self.ed.as_ref() else { return };
-            // the pointer's monitor shows no part of the box: it looks + acts like picking there (a drag = a new box)
-            let elsewhere = self.parts.len() > 1 && self.out_at(e.view.to_screen(e.mouse)).map(|j| !self.box_here(j)).unwrap_or(false);
-            let shape = if o.comp.get_over_ui() {
-                "default"
-            } else if e.phase == Phase::Pick || elsewhere {
-                if e.mode == Mode::Area {
-                    "crosshair"
-                } else {
-                    "pointer"
-                }
-            } else {
-                let m = e.mouse;
-                let b = e.boxr.unwrap_or_default();
-                let t = 9.0 / e.view.s;
-                let near = |x: f32, y: f32| (m.0 - x).abs() <= t && (m.1 - y).abs() <= t;
-                if near(b.x, b.y) || near(b.r(), b.b()) {
-                    "nwse"
-                } else if near(b.r(), b.y) || near(b.x, b.b()) {
-                    "nesw"
-                } else if near(b.x + b.w / 2.0, b.y) || near(b.x + b.w / 2.0, b.b()) {
-                    "ns"
-                } else if near(b.x, b.y + b.h / 2.0) || near(b.r(), b.y + b.h / 2.0) {
-                    "ew"
-                } else if !b.contains(m) {
-                    "default"
-                } else {
-                    match e.tool {
-                        Tool::Select => "move",
-                        Tool::Text => "text",
-                        Tool::Picker | Tool::Step => "pointer",
-                        _ => "crosshair",
-                    }
-                }
-            };
-            crate::wl::set_cursor(o.win, shape);
-        }
-        #[cfg(not(target_os = "linux"))]
-        let _ = i;
-    }
-
     /// Does monitor `i` show a part of the box? (a box only on another monitor: this one looks like picking)
-    #[cfg(target_os = "linux")]
     fn box_here(&self, i: usize) -> bool {
         let (Some(e), Some(p)) = (self.ed.as_ref(), self.part_of(i)) else { return false };
         let Some(b) = e.boxr else { return false };
@@ -1227,6 +1371,9 @@ impl App {
                 Fx::Cancel => self.cancel(),
                 Fx::Discard => self.discard(),
                 Fx::Close => self.close_keep(),
+                Fx::LibStep(step) => self.lib_step(i, step),
+                Fx::LibDelete => self.lib_delete(i),
+                Fx::LibUndo => self.lib_undo(i),
                 Fx::NewBox => {
                     if let Some(e) = self.ed.as_mut() {
                         e.reset_box();
@@ -1273,8 +1420,10 @@ impl App {
                     };
                     self.toast(i, if on { "Background on: copy / save add padding + shadow" } else { "Background off" });
                 }
-                Fx::CopyText => self.ocr(i, false),
-                Fx::Redact => self.ocr(i, true),
+                Fx::CopyText => self.ocr(i, Read::Copy),
+                Fx::Redact => self.ocr(i, Read::Redact),
+                Fx::Translate => self.ocr(i, Read::Translate),
+                Fx::Qr => self.qr(i),
                 Fx::Paste => self.paste(i),
                 Fx::Open => {
                     self.close_keep();
@@ -1419,6 +1568,9 @@ impl App {
                         crate::echo_link::mirror(echo, &id3, &path);
                     }
                     crate::log::line("save", &format!("save as: {:?}", r.as_ref().map(|_| "ok")));
+                    if let Err(e) = r {
+                        crate::notify("Lasso", &format!("Not saved: {e}"));
+                    }
                 });
                 note = "Save as...".into();
             }
@@ -1443,10 +1595,15 @@ impl App {
         if copy || what.contains("save") {
             crate::sound::play(crate::sound::Snd::Done);
         }
+        if crate::quitafter::wants_quit(self.cfg.on("quit_after"), what, !note.starts_with("Not saved")) {
+            crate::quitafter::quit_soon();
+        }
         let saved = self.sess.as_ref().map(|s| s.saved.clone()).unwrap_or_default();
         self.last_out = Some((id.clone(), saved.clone(), std::time::Instant::now()));
         if !note.is_empty() && self.cfg.on("thumb_after_full") {
             self.show_thumb(&pic, &id, &note, saved);
+        } else if note.starts_with("Not saved") {
+            crate::notify("Lasso", &note);
         }
     }
 
@@ -1456,7 +1613,8 @@ impl App {
         if let Some(s) = &self.sess {
             let src = std::path::Path::new(&s.source);
             let same_kind = src.extension().map(|e| e.to_string_lossy().to_lowercase()).map(|e| e == ext || (e == "jpeg" && ext == "jpg")).unwrap_or(false);
-            if !s.source.is_empty() && !self.cfg.on("edits_as_copy") && same_kind {
+            // without a library nothing keeps the untouched picture: replacing it would lose it
+            if !s.source.is_empty() && !self.cfg.on("edits_as_copy") && self.cfg.get("library_keep") != "none" && same_kind {
                 return src.to_path_buf();
             }
         }
@@ -1474,7 +1632,9 @@ impl App {
         self.store_async(false);
     }
 
-    fn ocr(&mut self, _i: usize, redact: bool) {
+    fn ocr(&mut self, _i: usize, what: Read) {
+        let redact = what == Read::Redact;
+        let translate_key = self.keymap.first("translate");
         let i = self.ui_out();
         let Some(pic) = self.ed.as_ref().and_then(|e| e.flatten()) else { return };
         let off = self.ed.as_ref().and_then(|e| e.boxr).map(|b| (b.x, b.y)).unwrap_or((0.0, 0.0));
@@ -1503,13 +1663,40 @@ impl App {
                                 let text = crate::ocr::text(&words);
                                 if text.trim().is_empty() {
                                     a.toast(i, "No text found");
+                                } else if what == Read::Translate {
+                                    crate::util::open_url(&crate::translate::url(&text, &crate::translate::system_lang()));
+                                    a.toast(i, &format!("Opened the text in Google Translate ({} words)", words.len()));
                                 } else {
                                     crate::clipboard::set_text(&text);
-                                    a.toast(i, &format!("Copied the text ({} words)", words.len()));
+                                    // the toast says how to translate it, so the key is found
+                                    let hint = if translate_key.is_empty() { String::new() } else { format!(" · {translate_key} translates it") };
+                                    a.toast(i, &format!("Copied the text ({} words){hint}", words.len()));
                                 }
                             }
                         }
                     }
+                })
+            });
+        });
+    }
+
+    /// Q: every QR code / barcode in the box, text to the clipboard (src/qr.rs)
+    fn qr(&mut self, _i: usize) {
+        let i = self.ui_out();
+        let Some(pic) = self.ed.as_ref().and_then(|e| e.flatten()) else { return };
+        self.outs[i].comp.set_busy(true);
+        self.outs[i].comp.set_busy_text(sh("Looking for codes..."));
+        let key = self.outs[i].info.key;
+        std::thread::spawn(move || {
+            let codes = crate::qr::read(&pic);
+            let _ = slint::invoke_from_event_loop(move || {
+                crate::with_app(|a| {
+                    let Some(i) = a.outs.iter().position(|o| o.info.key == key) else { return };
+                    a.outs[i].comp.set_busy(false);
+                    if !codes.is_empty() {
+                        crate::clipboard::set_text(&crate::qr::clip_text(&codes));
+                    }
+                    a.toast(i, &crate::qr::toast(&codes));
                 })
             });
         });
@@ -1563,42 +1750,16 @@ impl App {
         let src = Arc::as_ptr(&e.doc.base) as usize;
         if e.boxr.is_some() && self.dim_img.as_ref().map(|d| d.0) != Some(src) {
             // made once per picture when the first box appears (~ a few ms); moving the box then repaints only the
-            // box, not the four dark strips around it = the whole screen (the user, 20 Nov 2026: "60 Hz")
+            // box, not the four dark strips around it = the whole screen (20 Nov 2026: dragging felt like 60 Hz)
             self.dim_img = Some((src, rgba_image(&darkened(&e.doc.base))));
         }
-        // a shape being dragged: the layer holds the OTHER shapes (made once), the dragged one is a small picture of
-        // its own - each move repaints only that (the user, 20 Nov 2026: "dragging the arrow is laggy" = the whole box
-        // was drawn again on every move)
-        let live = e.live_shape().zip(e.box_ir());
-        let mut live_img = None;
-        if let Some((idx, b)) = live {
-            if idx > 0 && self.rest_img.as_ref().map(|r| r.0) != Some(idx) {
-                let rest = crate::shapes::Doc { base: e.doc.base.clone(), shapes: e.doc.shapes[..idx].to_vec(), images: e.doc.images.clone() };
-                self.rest_img = Some((idx, layer_image(&rest, b)));
-            }
-            let s = &e.doc.shapes[idx];
-            let area = s.bbox().inflate(4.0).ir().intersect(&b);
-            if area.w > 0 && area.h > 0 {
-                let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(area.w as u32, area.h as u32);
-                if let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(buf.make_mut_bytes(), area.w as u32, area.h as u32) {
-                    crate::shapes::render_one(&e.doc, s, area, &mut pm);
-                }
-                live_img = Some((Image::from_rgba8_premultiplied(buf), area));
-            }
-        } else {
-            self.rest_img = None;
-            if let Some(b) = e.box_ir().filter(|_| !e.doc.shapes.is_empty()) {
-                if self.layer_img.as_ref().map(|l| l.0) != Some((src, e.version)) {
-                    self.layer_img = Some(((src, e.version), layer_image(&e.doc, b)));
-                }
-            }
-        }
+        let live = self.live_picture(src);
         for i in 0..self.outs.len() {
-            self.sync_out(i, i == ui, live.map(|l| l.0), live_img.as_ref());
+            self.sync_out(i, i == ui, live.as_ref());
         }
     }
 
-    fn sync_out(&mut self, i: usize, is_ui: bool, live: Option<usize>, live_img: Option<&(Image, crate::shapes::IR)>) {
+    fn sync_out(&mut self, i: usize, is_ui: bool, live: Option<&LivePic>) {
         let Some(p) = self.part_of(i) else { return };
         let sc = self.scale_of(i);
         let multi = self.parts.len() > 1;
@@ -1616,10 +1777,11 @@ impl App {
         // 100 %: one picture pixel per screen pixel - nearest is the same picture as smooth and much faster to draw
         c.set_pixelated(v.s >= 2.0 || (v.s - 1.0).abs() < 1e-4);
         // the box only on another monitor: this one looks (and acts) like picking - a drag here makes a new box
-        let box_here = e.boxr.filter(|b| (b.w >= 1.0 || e.phase == Phase::Pick) && (!multi || touches(&v.rect(b), &vis)));
+        let box_here = e.box_shown().filter(|b| (b.w >= 1.0 || e.phase == Phase::Pick) && (!multi || touches(&v.rect(b), &vis)));
         let picking = e.phase == Phase::Pick || (multi && box_here.is_none());
         c.set_picking(picking);
         c.set_dragging(e.dragging_box());
+        c.set_drawing(e.drawing());
         c.set_bars_here(is_ui);
         let m = v.to_screen(e.mouse);
         c.set_mx(lg(m.0));
@@ -1627,6 +1789,28 @@ impl App {
         let mouse_in = e.mouse_in && (!multi || (m.0 >= 0.0 && m.1 >= 0.0 && m.0 < p.w && m.1 < p.h));
         c.set_mouse_in(mouse_in);
         c.set_mode(e.mode.index());
+        // free shape: the outline on this monitor (logical px)
+        let drawing = e.free_drawing();
+        c.set_free_drawing(drawing.is_some());
+        let outline = drawing.map(|d| d.to_vec()).or_else(|| e.outline_px());
+        match outline.filter(|o| o.len() > 1) {
+            Some(o) => {
+                let pts: Vec<(f32, f32)> = o.iter().map(|p| v.to_screen(*p)).map(|p| (lg(p.0), lg(p.1))).collect();
+                c.set_free_line(sh(crate::freeform::path_cmds(&pts, drawing.is_none())));
+                // the dim needs the box the outline belongs to: not while a new outline is drawn next to an old box
+                match e.box_shown().filter(|_| drawing.is_none() || e.phase == Phase::Pick) {
+                    Some(b) if pts.len() > 2 && !e.lib_view => {
+                        let r = v.rect(&b);
+                        c.set_free_dim(crate::freeform::dim_pic(&crate::freeform::to_box(&o, &b), r.w, r.h));
+                    }
+                    _ => c.set_free_dim(Image::default()),
+                }
+            }
+            None => {
+                c.set_free_line(sh(""));
+                c.set_free_dim(Image::default());
+            }
+        }
         match box_here {
             Some(b) => {
                 let r = v.rect(&b);
@@ -1671,46 +1855,12 @@ impl App {
             c.set_mag(magnifier(&e.doc.base, e.mouse));
             c.set_mag_label(sh(format!("{}, {}", e.mouse.0.round() as i32, e.mouse.1.round() as i32)));
         }
-        // tool + options
-        let t = e.tool;
-        c.set_tool(self.tools_model.iter().position(|ti| ti.id.as_str() == t.id()).map(|p| p as i32).unwrap_or(-1));
-        let sel_tool = if e.sel.len() == 1 { shape_tool(&e.doc.shapes[e.sel[0]].kind).unwrap_or(t) } else { t };
-        c.set_tool_name(sh(if sel_tool != t { format!("{} (selected)", sel_tool.name()) } else { t.name().to_string() }));
-        c.set_tool_key(sh(self.keymap.first(t.id())));
-        let st = e.styles[&sel_tool];
-        let (size, color_idx, fill, shadow) = if e.sel.len() == 1 {
-            let s = &e.doc.shapes[e.sel[0]];
-            // the lit colour dot: the shape's only when a new colour would change it, else what the next shape gets
-            let idx = if e.colour_goes_to_sel() { PALETTE.iter().position(|p| *p == s.color).map(|p| p as i32).unwrap_or(-1) } else { st.color_idx };
-            (s.size, idx, s.fill, s.shadow)
-        } else {
-            (st.size, st.color_idx, st.fill, st.shadow)
-        };
-        c.set_color_idx(color_idx);
-        c.set_has_color(sel_tool.has_color());
-        c.set_has_size(sel_tool.has_size());
-        c.set_has_fill(sel_tool.has_fill());
-        c.set_has_shadow(sel_tool.has_shadow());
-        let (lo, hi, _) = sel_tool.size_range();
-        c.set_size_lo(lo);
-        c.set_size_hi(hi);
-        c.set_size_v(size);
-        c.set_size_text(sh(match sel_tool {
-            Tool::Text => format!("{} px text", size as i32),
-            Tool::Blur => format!("strength {}", size as i32),
-            _ => format!("{} px", size as i32),
-        }));
-        c.set_fill(fill);
-        c.set_shadow(shadow);
-        c.set_blur_look(sh(if sel_tool == Tool::Blur { if e.pixelate { "pixelate · B switches" } else { "blur · B switches" } } else { "" }));
-        c.set_can_undo(e.can_undo());
-        c.set_can_redo(e.can_redo());
+        self.dock.show(c, e, is_ui && !picking, sc);
         c.set_timer_label(sh(match self.cfg.num("delay") {
             0 => "Timer".to_string(),
             n => format!("{n} s"),
         }));
         c.set_pointer_on(self.cfg.on("pointer"));
-        c.set_link_on(true);
         let sheet = e.keys_sheet && is_ui;
         c.set_keys_sheet(sheet);
         c.set_bars_hidden(e.bars_hidden);
@@ -1745,58 +1895,7 @@ impl App {
         } else {
             c.set_caret_show(false);
         }
-        let place_layer = |c: &Overlay, b: crate::shapes::IR| {
-            let r = v.rect(&b.f());
-            c.set_lx(lg(r.x));
-            c.set_ly(lg(r.y));
-            c.set_lw(lg(r.w));
-            c.set_lh(lg(r.h));
-        };
-        if let (Some(idx), Some(b)) = (live, e.box_ir()) {
-            if o.live_idx != Some(idx) {
-                o.live_idx = Some(idx);
-                o.layer_ver = u64::MAX;
-                match self.rest_img.as_ref().filter(|_| idx > 0) {
-                    Some((_, img)) => {
-                        c.set_layer(img.clone());
-                        place_layer(c, b);
-                        c.set_show_layer(true);
-                    }
-                    None => c.set_show_layer(false),
-                }
-            }
-            match live_img {
-                Some((img, area)) => {
-                    c.set_live(img.clone());
-                    let r = v.rect(&area.f());
-                    c.set_live_x(lg(r.x));
-                    c.set_live_y(lg(r.y));
-                    c.set_live_w(lg(r.w));
-                    c.set_live_h(lg(r.h));
-                    c.set_show_live(true);
-                }
-                None => c.set_show_live(false),
-            }
-            return;
-        }
-        if o.live_idx.take().is_some() {
-            c.set_show_live(false);
-            c.set_live(Image::default());
-        }
-        // the drawn layer: only while there are shapes
-        if e.doc.shapes.is_empty() {
-            c.set_show_layer(false);
-        } else if o.layer_ver != e.version {
-            o.layer_ver = e.version;
-            match (e.box_ir(), self.layer_img.as_ref()) {
-                (Some(b), Some((_, img))) => {
-                    c.set_layer(img.clone());
-                    place_layer(c, b);
-                    c.set_show_layer(true);
-                }
-                _ => c.set_show_layer(false),
-            }
-        }
+        self.show_layers(i, v, sc, live);
     }
 
     // ---------------------------------------------------------------------------------------------------------
@@ -1809,10 +1908,12 @@ impl App {
                 ed.doc.images = imgs;
                 ed.doc.shapes = st.shapes.clone();
                 ed.boxr = st.boxr.or(Some(ed.pic_rect()));
+                ed.outline = st.outline.clone().filter(|_| st.boxr.is_some());
                 ed.phase = Phase::Edit;
                 ed.mode = st.mode.unwrap_or(Mode::Area);
                 // the picture alone, fitted; Select (a drag draws nothing); last time's undo steps
                 ed.lib_view = true;
+                ed.lib_browse = true;
                 ed.tool = Tool::Select;
                 ed.view = ed.box_view();
                 ed.set_history(st.history.clone());
@@ -1824,7 +1925,81 @@ impl App {
         }
     }
 
-    /// "Save as a copy" (the user, 22 Nov 2026: "no button to officially save a version of a picture"): the picture as
+    /// the Library picture that is open, when it came from the Library (not a new capture or an opened file)
+    fn browsing(&self) -> Option<String> {
+        let s = self.sess.as_ref()?;
+        (self.ed.as_ref()?.lib_browse && !s.fresh).then(|| s.id.clone())
+    }
+
+    /// Left / Right in a Library picture: its edits are kept (like Esc) and the next one opens in its place
+    fn lib_step(&mut self, i: usize, step: i32) {
+        let Some(id) = self.browsing() else { return };
+        match library::neighbour(&id, step) {
+            Some(next) => {
+                self.settle_all();
+                self.store_async(false);
+                self.edit_library(&next);
+            }
+            None => self.toast(i, if step < 0 { "This is the newest picture" } else { "This is the oldest picture" }),
+        }
+    }
+
+    /// Delete in a Library picture: into the trash with its saved pictures (like the Library's Delete), then the next
+    /// older one opens (the newer one at the end). A shared picture stays: its link is stopped in the Library first.
+    fn lib_delete(&mut self, i: usize) {
+        let Some(id) = self.browsing() else { return };
+        if crate::share::link_of(&id).is_some() {
+            self.toast(i, "Shared - delete it in the Library (stops the link)");
+            return;
+        }
+        let next = library::neighbour(&id, 1).or_else(|| library::neighbour(&id, -1));
+        let saved = self.sess.as_ref().map(|s| s.saved.clone()).unwrap_or_default();
+        match library::delete_capture(&id, &saved) {
+            Ok(moved) => {
+                self.lib_trash.push((id.clone(), crate::undo::Step { keys: vec![id.clone()], ids: vec![id.clone()], moved }));
+                if self.lib_trash.len() > 30 {
+                    self.lib_trash.remove(0);
+                }
+                // delete_capture also stops any write still queued for it
+                self.sess = None;
+                crate::log::line("library", "deleted in the editor with Delete");
+                match next {
+                    Some(n) => {
+                        self.edit_library(&n);
+                        self.toast(i, if saved.is_empty() { "Moved to the trash" } else { "Moved to the trash (with its saved picture)" });
+                    }
+                    None => {
+                        self.hide_all();
+                        self.drop_editor();
+                        crate::notify("Lasso", "Moved to the trash - that was the last picture");
+                    }
+                }
+            }
+            Err(e) => self.toast(i, &format!("Not deleted: {e}")),
+        }
+    }
+
+    /// Ctrl+Z after Delete: the picture comes back out of the trash to its old place in the Library and opens again
+    /// (the one on screen keeps its edits, like Left / Right)
+    fn lib_undo(&mut self, i: usize) {
+        let Some((id, step)) = self.lib_trash.pop() else { return };
+        library::unforget(&id);
+        let (n, err) = crate::undo::put_back_step(&step);
+        // the Library window's own Ctrl+Z may have put it back already: then it's simply opened
+        if !library::dir(&id).exists() {
+            self.toast(i, &format!("Couldn't put it back: {}", err.unwrap_or_default()));
+            return;
+        }
+        crate::log::line("library", "put back in the editor with Ctrl+Z");
+        if self.browsing().is_some() {
+            self.settle_all();
+            self.store_async(false);
+        }
+        self.edit_library(&id);
+        self.toast(i, if n > 0 && err.is_some() { "Put back, but not its saved picture" } else { "Put back" });
+    }
+
+    /// "Save as a copy" (22 Nov 2026: there was no way to keep a version of a picture): the picture as
     /// it is now becomes a new library picture and editing goes on in it; the one that was opened goes back to how it
     /// was when it was opened (edits written to it meanwhile - by Copy, Save... - are undone there)
     fn save_copy(&mut self, i: usize) {
@@ -1878,10 +2053,10 @@ impl App {
 
     fn editor_for(&mut self, base: Pic) -> Editor {
         self.prepare();
-        if let Some(name) = self.want_out.take() {
-            match self.outs.iter().position(|o| o.info.name == name) {
+        if let Some(want) = self.want_out.take() {
+            match out_for(&self.outs.iter().map(|o| o.info.clone()).collect::<Vec<_>>(), &want) {
                 Some(i) => self.active = i,
-                None => crate::log::line("app", &format!("monitor {name} not found - opened where the mouse last was")),
+                None => crate::log::line("app", &format!("monitor {want} not found - opened where the mouse last was")),
             }
         }
         let o = self.outs.get(self.active).or(self.outs.first());
@@ -1895,6 +2070,9 @@ impl App {
 
     fn open_editor(&mut self, ed: Editor, sess: Sess) {
         if self.showing {
+            // what was drawn on the picture that's open now (a second one from the Library on the other monitor)
+            self.settle_all();
+            self.store_async(false);
             self.hide_all();
         }
         self.hide_popups();
@@ -1916,6 +2094,257 @@ impl App {
 
     // ---------------------------------------------------------------------------------------------------------
     // Popups: Esc restore (first time), thumbnail, pins
+
+    /// Left-click on the tray icon: open the flyout, or close it when it's open. A click on the tray icon while it's
+    /// open first closes it (Windows: the window lost focus) - that same click must not open it again.
+    pub fn toggle_flyout(&mut self) {
+        if self.fly.is_some() {
+            return self.hide_flyout();
+        }
+        if self.fly_closed.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(350)) {
+            return;
+        }
+        self.show_flyout();
+    }
+
+    fn show_flyout(&mut self) {
+        if self.showing || self.scrolling.is_some() {
+            return;
+        }
+        self.hide_popups();
+        const W: i32 = 452; // 440 + 6 px shadow room on each side (26 Nov 2026: a bit wider)
+        const GRID_W: f32 = 440.0 - 24.0;
+        const N: usize = 18;
+        // the newest captures + the newest game screenshots (Steam / added folders), newest first
+        let mut items: Vec<(i64, FlyItem, std::path::PathBuf)> = library::recent(N).into_iter().map(|it| (it.created, FlyItem::Lib(it.id), it.thumb)).collect();
+        let mut games = crate::gamepics::all(&self.cfg);
+        games.sort_by(|a, b| b.created.cmp(&a.created));
+        for g in games.into_iter().take(N) {
+            if let Some(t) = crate::gamepics::small_thumb(&g) {
+                items.push((g.created, FlyItem::File(g.path), t));
+            }
+        }
+        items.sort_by(|a, b| b.0.cmp(&a.0));
+        items.truncate(N);
+        let mut pics = vec![];
+        let mut ids = vec![];
+        let mut sizes = vec![];
+        let now = crate::util::unix_now();
+        for (created, id, thumb) in items {
+            let Ok(img) = Image::load_from_path(&thumb) else { continue };
+            let sz = img.size();
+            if sz.width == 0 || sz.height == 0 {
+                continue;
+            }
+            sizes.push((sz.width, sz.height));
+            pics.push((img, ago(now - created)));
+            ids.push(id);
+        }
+        let (rects, grid_h) = flyout_rows(&sizes, GRID_W, 96.0, 6.0);
+        let model: Vec<crate::FlyPic> = pics
+            .into_iter()
+            .zip(rects)
+            .map(|((img, ago), (x, y, w, h))| crate::FlyPic { img, x: x.into(), y: y.into(), w: w.into(), h: h.into(), ago: sh(ago) })
+            .collect();
+        let grid_room = if model.is_empty() { 80.0 } else { grid_h.min(400.0) };
+        // what the old tray menu had, only when it applies
+        // what the old tray menu had, only when it applies
+        let restore = self.has_restore().map(crate::restore_label).unwrap_or_default();
+        let pins_through = self.pins.iter().any(|p| p.through);
+        let update = crate::update::tray_label().unwrap_or_default();
+        let extra_rows = [!restore.is_empty(), pins_through, !update.is_empty()].iter().filter(|x| **x).count();
+        let extras = if extra_rows > 0 { extra_rows as f32 * 34.0 + 6.0 } else { 0.0 };
+        // shadow 12 + title 50 + capture 48 + extras + "RECENT" 24 + pictures + 8 + line 1 + bottom buttons 56
+        let h = (12.0 + 50.0 + 48.0 + extras + 24.0 + grid_room + 8.0 + 1.0 + 56.0) as i32;
+        // Linux: a see-through layer on every monitor catches the click outside (it closes the flyout); made first,
+        // so the flyout is above it
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut catchers = vec![];
+        #[cfg(target_os = "linux")]
+        if crate::wl::active() {
+            for o in crate::wl::outputs() {
+                let s = crate::wl::Spec { place: crate::wl::Place::Fill { output: o.reg }, keyboard: 0, namespace: "lasso-flycatch" };
+                let (c, _) = crate::wl::create(s, FlyCatch::new);
+                if let Ok(c) = c {
+                    c.on_clicked(|| {
+                        let _ = slint::invoke_from_event_loop(|| crate::with_app(|a| a.hide_flyout()));
+                    });
+                    let _ = c.show();
+                    catchers.push(c);
+                }
+            }
+        }
+        let Ok((f, win)) = crate::make_popup(Self::popup_spec(W, h, 1), Flyout::new) else { return };
+        crate::set_bars_look(&f.global::<crate::B>(), self.cfg.dark());
+        {
+            // Capture area: 440 - 2 x 12 padding - 2 x (8 + 100) for Screen / Window = 200 x 36, painted at 2x
+            let b = f.global::<crate::B>();
+            f.set_cap_bg(rounded_gradient(400, 72, 18.0, &[(0.0, b.get_accent2()), (0.55, b.get_accent()), (1.0, b.get_accent3())]));
+        }
+        f.set_pics(ModelRc::new(VecModel::from(model)));
+        f.set_grid_h(grid_h.into());
+        f.set_cap_key(sh(region_key_label(&self.cfg)));
+        f.set_can_drag(crate::can_drag_out());
+        f.set_update_label(sh(update));
+        f.set_restore_label(sh(restore));
+        f.set_pins_through(pins_through);
+        f.on_act(|what| {
+            let what = what.to_string();
+            // after this callback: the actions close the flyout (destroying the component it runs in)
+            let _ = slint::invoke_from_event_loop(move || crate::with_app(|a| a.fly_act(&what)));
+        });
+        f.on_pick(|i| crate::with_app(|a| a.fly_pick(i as usize)));
+        f.on_drag_out(|i| crate::with_app(|a| a.fly_drag(i as usize)));
+        // no layer shell (Windows, other desktops): a normal window that closes when it loses focus
+        if win == 0 {
+            use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
+            f.window().on_winit_window_event(|_, ev| {
+                if let winit::event::WindowEvent::Focused(false) = ev {
+                    let _ = slint::invoke_from_event_loop(|| {
+                        crate::with_app(|a| {
+                            if !a.fly.as_ref().is_some_and(|f| f.dragging) {
+                                a.hide_flyout();
+                            }
+                        })
+                    });
+                }
+                EventResult::Propagate
+            });
+        }
+        let _ = f.show();
+        if win == 0 {
+            use slint::winit_030::WinitWindowAccessor;
+            f.window().with_winit_window(|w| w.focus_window());
+        }
+        crate::log::line("flyout", &format!("open: {} pictures", ids.len()));
+        self.fly = Some(FlyWin { f, win, ids, catchers, dragging: false });
+    }
+
+    pub fn hide_flyout(&mut self) {
+        self.fly_timer.stop();
+        if let Some(f) = self.fly.take() {
+            for c in &f.catchers {
+                let _ = c.hide();
+            }
+            let _ = f.f.hide();
+            self.fly_closed = Some(Instant::now());
+        }
+    }
+
+    fn fly_act(&mut self, what: &str) {
+        self.hide_flyout();
+        match what {
+            "region" | "full" | "window" => {
+                // a moment later, so the flyout is gone from the screen before it's captured
+                let cmd = what.to_string();
+                slint::Timer::single_shot(std::time::Duration::from_millis(150), move || crate::handle(&cmd));
+            }
+            "library" => self.open_window("--library-window"),
+            "settings" => self.open_window("--settings-window"),
+            "restore" => self.restore(),
+            "pins-clickable" => self.pins_clickable(),
+            "update" | "quit" => {
+                let cmd = what.to_string();
+                slint::Timer::single_shot(std::time::Duration::from_millis(50), move || crate::handle(&cmd));
+            }
+            _ => {}
+        }
+    }
+
+    /// A short note on a picture of the flyout ("Copied", "Dropped", an error), gone after a moment
+    fn fly_flash(&mut self, i: usize, text: &str) {
+        let Some(f) = self.fly.as_ref() else { return };
+        f.f.set_flash(i as i32);
+        f.f.set_flash_text(sh(text));
+        let me = self.me.clone();
+        self.fly_timer.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(1100), move || {
+            if let Some(a) = me.upgrade() {
+                if let Some(f) = a.borrow().fly.as_ref() {
+                    f.f.set_flash(-1);
+                }
+            }
+        });
+    }
+
+    /// Click on a picture: copy it (the finished picture - box + drawings - like the Library's Copy); the flyout stays
+    fn fly_pick(&mut self, i: usize) {
+        let Some(item) = self.fly.as_ref().and_then(|f| f.ids.get(i).cloned()) else { return };
+        let pic = match item {
+            FlyItem::Lib(id) => library::finished(&id),
+            FlyItem::File(p) => std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| crate::export::decode(&b)),
+        };
+        match pic {
+            Ok(p) => {
+                self.copy_pic(&p);
+                crate::log::line("flyout", "copied a picture");
+                self.fly_flash(i, "Copied");
+            }
+            Err(e) => self.fly_flash(i, &e),
+        }
+    }
+
+    /// Drag a picture out of the flyout (into Discord, a browser, a folder): its saved file if there is one, else a
+    /// PNG in the drag folder. The click catchers go first - they would be the drop target otherwise.
+    fn fly_drag(&mut self, i: usize) {
+        let Some((item, win)) = self.fly.as_ref().and_then(|f| f.ids.get(i).map(|id| (id.clone(), f.win))) else { return };
+        let pic = match &item {
+            FlyItem::Lib(id) => library::finished(id),
+            FlyItem::File(p) => std::fs::read(p).map_err(|e| e.to_string()).and_then(|b| crate::export::decode(&b)),
+        };
+        let pic = match pic {
+            Ok(p) => p,
+            Err(e) => return self.fly_flash(i, &e),
+        };
+        let png = Arc::new(crate::export::encode(&pic, "png", self.cfg.on("fits_discord"), true).bytes);
+        // a game screenshot is dragged as its own file; a capture as its saved file if it has one
+        let saved = match &item {
+            FlyItem::Lib(id) => library::load_state(id).and_then(|st| st.saved.iter().rev().map(std::path::PathBuf::from).find(|p| p.exists())),
+            FlyItem::File(p) => Some(p.clone()),
+        };
+        let path = match saved {
+            Some(p) => p,
+            None => {
+                let dir = crate::paths::drag_dir();
+                clean_drag_dir(&dir);
+                let name = crate::util::name_from_pattern(self.cfg.get("name_pattern"), "Lasso");
+                let p = crate::export::free_name(&dir, &name, "png");
+                if let Err(e) = crate::export::write_new(&p, &png) {
+                    return self.fly_flash(i, &format!("Can't drag: {e}"));
+                }
+                p
+            }
+        };
+        let icon = {
+            let t = crate::export::thumbnail(&pic, 160);
+            Some((t.w, t.h, t.px))
+        };
+        if let Some(f) = self.fly.as_mut() {
+            f.dragging = true;
+            for c in f.catchers.drain(..) {
+                let _ = c.hide();
+            }
+        }
+        crate::log::line("flyout", "drag out started");
+        match crate::drag_out(win, &path, png, icon) {
+            Ok(None) => {}
+            Ok(Some(dropped)) => self.fly_drag_done(dropped),
+            Err(()) => {
+                if let Some(f) = self.fly.as_mut() {
+                    f.dragging = false;
+                }
+                self.fly_flash(i, "Can't drag here");
+            }
+        }
+    }
+
+    fn fly_drag_done(&mut self, dropped: bool) {
+        crate::log::line("flyout", if dropped { "drag out: dropped" } else { "drag out: given up" });
+        if dropped {
+            self.hide_flyout();
+        } else if let Some(f) = self.fly.as_mut() {
+            f.dragging = false;
+        }
+    }
 
     fn hide_popups(&mut self) {
         if let Some((p, _)) = self.restore_popup.take() {
@@ -2112,12 +2541,13 @@ impl App {
         self.delete_out(&id, &saved, false);
     }
 
-    /// The "Delete the last capture" key (21 Nov 2026: "delete a screenshot without moving your mouse to the right"):
-    /// the editor open = throw it away (like Shift+Esc); else the capture in the corner thumbnail, or the last one
-    /// finished in the past 2 minutes. Older ones only in the Library, so a stray key press can't eat an old picture.
+    /// The "Delete the last capture" key (21 Nov 2026, so a screenshot can go without reaching for the mouse):
+    /// the capture in the corner thumbnail, or the last one finished in the past 2 minutes. Older ones only in the Library, so a stray
+    /// key press can't eat an old picture. An open capture isn't touched (30 Dec 2026): the key threw it away, and with Ctrl+Space set,
+    /// a slip next to Ctrl+C lost the picture before it was copied. Esc and Shift+Esc close that one.
     pub fn delete_last(&mut self) {
         if self.showing {
-            self.discard();
+            crate::log::line("capture", "delete key: a capture is open, left alone");
             return;
         }
         // the key is quiet when it works (21 Nov 2026: the user set it up for quick access - no "Moved to the trash")
@@ -2128,7 +2558,7 @@ impl App {
         }
         match self.last_out.clone() {
             Some((id, saved, at)) if at.elapsed() < std::time::Duration::from_secs(120) => self.delete_out(&id, &saved, true),
-            // silent: the key may be one a game uses too (21 Nov 2026: "if there's nothing to delete, don't show it")
+            // silent: the key may be one a game uses too (21 Nov 2026: nothing to delete = nothing shown)
             _ => crate::log::line("thumb", "delete key: nothing recent to delete"),
         }
     }
@@ -2206,6 +2636,9 @@ impl App {
 
     /// The drag ended: dropped = the thumbnail's job is done (it goes soon), given up = it stays as before
     pub fn thumb_drag_done(&mut self, dropped: bool) {
+        if self.fly.as_ref().is_some_and(|f| f.dragging) {
+            return self.fly_drag_done(dropped);
+        }
         crate::log::line("thumb", if dropped { "drag out: dropped" } else { "drag out: given up" });
         let Some(t) = self.thumb.as_mut() else { return };
         t.dragging = false;
@@ -2277,6 +2710,11 @@ impl App {
     }
 
     fn pin_drag(&mut self, win: u32, x: f32, y: f32) {
+        // a fast mouse sends many moves before the pin is at its new place: counted again, they threw it too far
+        #[cfg(target_os = "linux")]
+        if crate::wl::placing(win) {
+            return;
+        }
         if let Some(p) = self.pins.iter_mut().find(|p| p.win == win) {
             let (dx, dy) = ((x - p.grab.0) as i32, (y - p.grab.1) as i32);
             if dx == 0 && dy == 0 {
@@ -2320,6 +2758,9 @@ impl App {
     }
 
     pub fn surface_closed(&mut self, win: u32) {
+        if self.fly.as_ref().is_some_and(|f| f.win == win) {
+            self.hide_flyout();
+        }
         if let Some(i) = self.pins.iter().position(|p| p.win == win) {
             self.pins.remove(i);
         }
@@ -2340,8 +2781,8 @@ impl App {
         std::env::remove_var("LASSO_PAGE");
     }
 
-    /// Quit closes Lasso's own windows too (Settings / Library are their own processes; the user, 20 Nov 2026: "closing
-    /// it in the tray doesn't close the Lasso UI"). Both save every change at once, so ending them loses nothing.
+    /// Quit closes Lasso's own windows too (Settings / Library are their own processes; 20 Nov 2026: Quit in the
+    /// tray left them open). Both save every change at once, so ending them loses nothing.
     pub fn close_windows(&mut self) {
         for (_, mut c) in self.children.drain(..) {
             end_child(&mut c);
@@ -2357,7 +2798,7 @@ impl App {
             end_child(c);
         }
         self.children.clear();
-        let exe = std::env::current_exe().unwrap_or_else(|_| "lasso".into());
+        let exe = crate::util::own_exe();
         match std::process::Command::new(exe).arg(arg).spawn() {
             Ok(c) => self.children.push((arg.to_string(), c)),
             Err(e) => crate::log::line("app", &format!("{arg}: {e}")),
@@ -2530,8 +2971,8 @@ pub struct PopupSpec {
     pub kb: u8,
 }
 
-/// Must screen.png be (re)written? Not stored yet, or stored from ANOTHER monitor than the box is on now (review B1:
-/// the box on monitor 2 must not keep monitor 1's picture). Library edits (Some(u32::MAX)) keep theirs.
+/// Must screen.png be (re)written? Not stored yet, or stored from ANOTHER monitor than the box is on now (the box
+/// on monitor 2 must not keep monitor 1's picture). Library edits (Some(u32::MAX)) keep theirs.
 fn base_needs_write(stored: Option<u32>, now: Option<u32>) -> bool {
     stored != Some(u32::MAX) && stored != now
 }
@@ -2580,6 +3021,9 @@ fn shape_tool(k: &Kind) -> Option<Tool> {
         Kind::Step { .. } => Tool::Step,
         Kind::Blur { .. } => Tool::Blur,
         Kind::Spotlight { .. } => Tool::Spotlight,
+        Kind::Measure { .. } => Tool::Measure,
+        Kind::Magnify { .. } => Tool::Magnify,
+        Kind::Emoji { .. } => Tool::Emoji,
         Kind::Image { .. } => return None,
     })
 }
@@ -2587,10 +3031,10 @@ fn shape_tool(k: &Kind) -> Option<Tool> {
 /// The ? sheet: every key in sections, spread over 3 columns (sections stay together)
 fn key_sheet(km: &Keymap) -> Vec<crate::KeyRow> {
     let sections: [(&str, &[&str]); 5] = [
-        ("Tools", &["select", "crop", "pen", "highlight", "line", "arrow", "rect", "ellipse", "text", "step", "blur", "spotlight", "picker"]),
+        ("Tools", &["select", "crop", "pen", "highlight", "line", "arrow", "rect", "ellipse", "text", "step", "blur", "spotlight", "picker", "measure", "magnify", "emoji"]),
         ("Colour, size, text", &["@colours", "thinner", "thicker", "take_colour", "bold", "italic"]),
         ("Shapes", &["delete", "select_all", "duplicate", "next_shape", "prev_shape", "front", "back", "undo", "redo", "paste"]),
-        ("Finish", &["done", "copy", "copy_save", "copy_stay", "save", "save_as", "pin", "link", "copy_text", "redact", "background", "close", "discard"]),
+        ("Finish", &["done", "copy", "copy_save", "copy_stay", "save", "save_as", "pin", "link", "copy_text", "translate", "qr", "redact", "background", "close", "discard"]),
         ("Box and view", &["mode", "mode_back", "whole_screen", "scroll", "last_box", "new_box", "hide_bars", "zoom_in", "zoom_out", "zoom_fit", "zoom_100", "open", "library", "keys"]),
     ];
     let mut groups: Vec<Vec<crate::KeyRow>> = vec![];
@@ -2776,7 +3220,7 @@ impl Axis {
 }
 
 /// The monitors' pictures joined at their `span_layout` places + the frozen screen's three copies of it (plain, a
-/// lighter one while picking: x 166/255, a darker one outside the box: x 87/255), in row bands on every core. One
+/// lighter one while picking: x 166/255, a darker one outside the box: x 133/255), in row bands on every core. One
 /// monitor: its own picture is the editor's (not copied).
 fn stitch_parts(parts: &[Part], w: u32, h: u32, shots: Vec<(u32, Pic)>) -> (Pic, [SharedPixelBuffer<Rgba8Pixel>; 3]) {
     let mut shots = shots;
@@ -2820,9 +3264,9 @@ fn stitch_parts(parts: &[Part], w: u32, h: u32, shots: Vec<(u32, Pic)>) -> (Pic,
                                 a[1] = ((p[1] as u16 * 166) / 255) as u8;
                                 a[2] = ((p[2] as u16 * 166) / 255) as u8;
                                 a[3] = p[3];
-                                b[0] = ((p[0] as u16 * 87) / 255) as u8;
-                                b[1] = ((p[1] as u16 * 87) / 255) as u8;
-                                b[2] = ((p[2] as u16 * 87) / 255) as u8;
+                                b[0] = ((p[0] as u16 * 133) / 255) as u8;
+                                b[1] = ((p[1] as u16 * 133) / 255) as u8;
+                                b[2] = ((p[2] as u16 * 133) / 255) as u8;
                                 b[3] = p[3];
                             }
                         }
@@ -2835,13 +3279,13 @@ fn stitch_parts(parts: &[Part], w: u32, h: u32, shots: Vec<(u32, Pic)>) -> (Pic,
     (pic, bufs)
 }
 
-/// The frozen picture darkened like the dim outside the box (#000000a8 over it: x 87/255)
+/// The frozen picture darkened like the dim outside the box (#0000007a over it: x 133/255)
 fn darkened(pic: &Pic) -> Pic {
     let mut px = pic.px.clone();
     for p in px.chunks_exact_mut(4) {
-        p[0] = ((p[0] as u16 * 87) / 255) as u8;
-        p[1] = ((p[1] as u16 * 87) / 255) as u8;
-        p[2] = ((p[2] as u16 * 87) / 255) as u8;
+        p[0] = ((p[0] as u16 * 133) / 255) as u8;
+        p[1] = ((p[1] as u16 * 133) / 255) as u8;
+        p[2] = ((p[2] as u16 * 133) / 255) as u8;
     }
     Pic { w: pic.w, h: pic.h, px }
 }
@@ -2907,6 +3351,38 @@ fn stitch(infos: &[OutInfo], shots: Vec<(u32, Pic)>) -> Pic {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_replugged_monitor_gets_its_part_back() {
+        let part = |key, x, w, h| super::Part { key, x, y: 0.0, w, h };
+        let keys = |v: &[super::Part]| v.iter().map(|p| p.key).collect::<Vec<_>>();
+        let mut two = [part(50, 0.0, 2560.0, 1440.0), part(51, 2560.0, 1920.0, 1080.0)];
+        super::replug(&mut two, &[(50, 2560.0, 1440.0), (77, 1920.0, 1080.0)]);
+        assert_eq!(keys(&two), [50, 77]);
+        // two of the same size, both new: each gets its own
+        let mut same = [part(1, 0.0, 1920.0, 1080.0), part(2, 1920.0, 1920.0, 1080.0)];
+        super::replug(&mut same, &[(8, 1920.0, 1080.0), (9, 1920.0, 1080.0)]);
+        assert_eq!(keys(&same), [8, 9]);
+        // nothing of that size: it stays as it was, Restore opens the newest from the library instead
+        let mut gone = [part(1, 0.0, 2560.0, 1440.0)];
+        super::replug(&mut gone, &[(8, 1920.0, 1080.0)]);
+        assert_eq!(keys(&gone), [1]);
+    }
+
+    #[test]
+    fn flyout_rows_fill_the_width() {
+        let (r, h) = super::flyout_rows(&[(1600, 900), (800, 600), (600, 900), (1920, 1080), (300, 300)], 356.0, 96.0, 6.0);
+        assert_eq!(r.len(), 5);
+        // every full row ends at the right edge (within rounding), no picture is wider than the room
+        for (x, _, w, _) in &r {
+            assert!(x + w <= 356.5);
+        }
+        let row0: Vec<_> = r.iter().filter(|p| p.1 == 0.0).collect();
+        let last = row0.last().unwrap();
+        assert!(last.0 + last.2 > 350.0, "first row fills the width");
+        assert!(h > 0.0);
+        assert_eq!(super::flyout_rows(&[], 356.0, 96.0, 6.0).0.len(), 0);
+    }
+
     use super::*;
 
     fn pic(w: u32, h: u32, v: u8) -> Pic {
@@ -2916,8 +3392,21 @@ mod tests {
     }
 
     #[test]
+    fn library_monitor_by_name_or_window_point() {
+        let o = |n: &str, x: i32| OutInfo { name: n.into(), x, y: 0, w: 2560, h: 1440, pw: 2560, ph: 1440, ..Default::default() };
+        let outs = [o("monitor 1", 0), o("monitor 2", 2560)];
+        assert_eq!(out_for(&outs, "monitor 2"), Some(1));
+        // Windows: winit's name never matches, the window's centre does
+        assert_eq!(out_for(&outs, "\\\\.\\DISPLAY1@3800,700"), Some(1));
+        assert_eq!(out_for(&outs, "\\\\.\\DISPLAY2@1200,700"), Some(0));
+        assert_eq!(out_for(&outs, "\\\\.\\DISPLAY1"), None);
+        assert_eq!(out_for(&outs, "x@9000,700"), None);
+        assert_eq!(out_for(&outs, ""), None);
+    }
+
+    #[test]
     fn base_picture_follows_the_box_monitor() {
-        // B1: stored at capture time from monitor 1, the box ends up on monitor 2 -> rewrite
+        // stored at capture time from monitor 1, the box ends up on monitor 2 -> rewrite
         assert!(base_needs_write(None, Some(1)));
         assert!(!base_needs_write(Some(1), Some(1)));
         assert!(base_needs_write(Some(1), Some(2)));
@@ -2973,7 +3462,7 @@ mod tests {
         let px = |b: &SharedPixelBuffer<Rgba8Pixel>, x: u32, y: u32| b.as_slice()[(y * w + x) as usize];
         assert_eq!(px(&plain, 1920, 7).r, 200);
         assert_eq!(px(&light, 1920, 7).r, (200u16 * 166 / 255) as u8);
-        assert_eq!(px(&dark, 10, 1000).r, (100u16 * 87 / 255) as u8);
+        assert_eq!(px(&dark, 10, 1000).r, (100u16 * 133 / 255) as u8);
         assert_eq!(px(&dark, 10, 1300).a, 0);
         // a drag from A that went on to B: Wayland keeps sending it to A's surface (logical px of A, beyond its edge)
         let mons = vec![(a.clone(), parts[0], 1.0), (b.clone(), parts[1], 1.25)];

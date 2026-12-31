@@ -11,6 +11,8 @@ name = "lasso"
 path = "src/main.rs"
 
 [dependencies]
+# 8 Dec 2026: is a picture in Echo's folder already a hard link of the saved one (Windows too); in the lock before
+same-file = "1"
 # Same Slint as Aimdot / Echo. Two renderers on purpose:
 # - software: the frozen screen + popups on KDE / wlroots run on Lasso's own layer-shell surfaces (src/wl/),
 #   drawn by Slint's software renderer (no GPU context to set up = the freeze shows fast, idle memory stays small);
@@ -39,6 +41,12 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 # Auto-update (src/update.rs): minisign check of a download with Lasso's own updater key (same crate as Aimdot; base64 = the one reqwest already uses)
 minisign-verify = "0.2"
 base64 = "0.23"
+# Backup to your own clouds (src/clouds.rs, 26 Nov 2026): rclone's release zip is checked (SHA-256, ring - already
+# in the build through rustls) and unpacked (zip, the same crate + features as Echo)
+ring = "0.17"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+# QR codes and barcodes in the box (src/qr.rs): the Rust port of ZXing, only its readers (no image crate, no writers)
+rxing = { version = "0.9", default-features = false, features = ["qrcode", "oned", "datamatrix", "pdf417", "aztec", "decoders", "multi_barcode_readers", "encoding_rs"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
@@ -50,6 +58,8 @@ wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }
+# the mouse pointer's shape over Lasso's own surfaces (src/wl/cursor.rs); already in the build through slint, same version
+i-slint-core = "=1.18.1"
 xkbcommon = { version = "0.9", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
@@ -114,3 +124,7 @@ strip = true
 opt-level = 2
 [profile.dev]
 opt-level = 1
+
+[dev-dependencies]
+# the QR tests make their codes with ZXing's writers (only in test builds)
+rxing = { version = "0.9", default-features = false, features = ["qrcode", "oned", "decoders", "multi_barcode_readers", "encoders", "encoding_rs"] }

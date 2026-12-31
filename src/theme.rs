@@ -1,4 +1,4 @@
-//! The themes (21 Nov 2026: "why are there only some very default themes unlike the other apps"): Echo's / Aimdot's
+//! The themes (21 Nov 2026, the same as the other apps): Echo's / Aimdot's
 //! list and their themeVars() maths (copied from Aimdot/settings/src/theme.rs), Lasso teal first (id "").
 //! config.ini: `theme` = the id ("" teal, "light", "system", "custom"...), custom colours `ui_accent` / `ui_bg`.
 //! Old values from before (theme=dark/light/system + accent=blue/purple/...) still work: see `current`.

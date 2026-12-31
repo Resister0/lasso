@@ -5,13 +5,14 @@
 //!   `update.ini` next to config.ini (the running Lasso and the Settings window both read it).
 //! - The running Lasso checks in a background thread: a first look a minute after start, then every 4 h (it sleeps in
 //!   between - nothing wakes up while idle except this thread every few hours); a failed check is tried again after
-//!   15 min. A known update puts "Update to Lasso X" in the tray menu; a click opens Settings > About, which installs it.
+//!   15 min. A known update puts "Update to Lasso X" in the tray menu; a click opens Settings > Updates, which installs it.
 //! - Install (Settings window): download `url`, check its minisign signature (`signature` = base64 of the .minisig
 //!   text, Tauri signer format) against Lasso's own updater key built in at compile time. Nothing that doesn't verify
-//!   is ever installed. Windows installed copy (uninstall.exe next to lasso.exe): `Lasso-Setup.exe /P /R /UPDATE`
-//!   (Tauri's passive update: progress only, the installer stops Lasso and starts it again). Linux AppImage
-//!   (`$APPIMAGE`): the new file next to it as `<AppImage>.new`, renamed over it, the new one started, the running
-//!   Lasso told to quit. Anything else (tar.gz, own build, no key): the button opens sonela.app/lasso.
+//!   is ever installed. Windows installed copy (uninstall.exe next to lasso.exe): the setup writes the new version next to
+//!   the running one and the files change places by renaming (updswap.rs), so Lasso is only away for the restart itself.
+//!   When that can't be done: `Lasso-Setup.exe /P /R /UPDATE` (progress only, the installer stops Lasso and starts it
+//!   again). Linux AppImage (`$APPIMAGE`): the new file next to it as `<AppImage>.new`, renamed over it, the new one
+//!   started, the running Lasso told to quit. Anything else (tar.gz, own build, no key): the button opens sonela.app/lasso.
 //! - Only published builds check (CI sets LASSO_RELEASE=1), never a test copy (LASSO_HOME) and never in Flatpak
 //!   (Flathub updates it).
 
@@ -19,6 +20,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use crate::updswap::{self, No};
 
 const UPDATE_BASE: &str = "https://sonela.app/lasso/update";
 /// Where people download Lasso by hand (tar.gz, or when an update can't install itself)
@@ -37,8 +40,13 @@ fn pubkey() -> &'static str {
 
 /// The tray's "Update to Lasso X" started this Settings window: install once it is up
 const INSTALL_ENV: &str = "LASSO_INSTALL_UPDATE";
-/// The new AppImage started by an update: wait until the old Lasso has quit before starting
+/// The new version started by an update: wait until the old Lasso has quit before starting
 const REPLACE_ENV: &str = "LASSO_REPLACE";
+/// Windows: the file the new version leaves as its first sign (updswap.rs `HERE`)
+const SIGN_ENV: &str = "LASSO_SIGN";
+/// what the new version opens: Settings > Updates again, where the click was
+const AFTER: [&str; 2] = ["--cmd", "updates"];
+const APP: updswap::App = updswap::App { name: "Lasso", exe: "lasso.exe", others: &[] };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -84,7 +92,7 @@ fn with_channel(url: String, channel: &str) -> String {
     }
 }
 
-// ----- update channels (21 Nov 2026, Echo's / Aimdot's method): Settings > About > Updates > Update channel -----
+// ----- update channels (21 Nov 2026, Echo's / Aimdot's method): Settings > Updates > Update channel -----
 // stable = the normal releases; beta = new versions a little earlier (sonela.app offers the newest of stable + beta);
 // dev = testers, needs the code from the developer (header x-sonela-code; a wrong code = stable). Kept in channel.ini
 // next to config.ini: `channel=<stable|beta|dev>`, `code=<dev code>`. No file = stable.
@@ -121,15 +129,18 @@ fn set_channel(ch: &str, code: &str) -> std::io::Result<()> {
 
 /// a > b for "x.y.z" versions (anything after - or + is ignored)
 fn ver_gt(a: &str, b: &str) -> bool {
-    let p = |s: &str| -> Vec<u64> { s.trim().trim_start_matches('v').split(['.', '-', '+']).take(3).map(|x| x.parse().unwrap_or(0)).collect() };
-    let (x, y) = (p(a), p(b));
-    for i in 0..3 {
-        let (u, w) = (x.get(i).copied().unwrap_or(0), y.get(i).copied().unwrap_or(0));
-        if u != w {
-            return u > w;
-        }
-    }
-    false
+    ver_key(a) > ver_key(b)
+}
+
+/// 0.1.8 -> (0, 1, 8, MAX); a beta / dev build 0.1.8-dev.3 -> (0, 1, 8, 3): OLDER than the Stable 0.1.8 it leads up
+/// to, newer than 0.1.7 (24 Nov 2026, like Echo's; ci/build.yml names them). Beta and dev share one count.
+fn ver_key(s: &str) -> (u64, u64, u64, u64) {
+    let s = s.trim().trim_start_matches('v');
+    let s = s.split('+').next().unwrap_or("");
+    let (core, pre) = s.split_once('-').map_or((s, None), |(c, p)| (c, Some(p)));
+    let n: Vec<u64> = core.split('.').take(3).map(|x| x.parse().unwrap_or(0)).collect();
+    let pre = pre.map_or(u64::MAX, |p| p.rsplit('.').next().and_then(|x| x.parse().ok()).unwrap_or(0));
+    (n.first().copied().unwrap_or(0), n.get(1).copied().unwrap_or(0), n.get(2).copied().unwrap_or(0), pre)
 }
 
 fn now() -> u64 {
@@ -149,6 +160,8 @@ struct State {
     checked: u64,
     /// last failure ("" = the last check worked)
     error: String,
+    /// the server says: this version the old way (Windows)
+    no_swap: bool,
 }
 
 impl State {
@@ -197,6 +210,7 @@ fn read() -> State {
             "signature" => s.signature = v,
             "checked" => s.checked = v.trim().parse().unwrap_or(0),
             "error" => s.error = v,
+            "swap" => s.no_swap = v.trim() == "0",
             _ => {}
         }
     }
@@ -207,13 +221,14 @@ fn read() -> State {
 fn write(s: &State) {
     let p = state_path();
     let text = format!(
-        "# Lasso update check (safe to delete)\nversion={}\nnotes={}\nurl={}\nsignature={}\nchecked={}\nerror={}\n",
+        "# Lasso update check (safe to delete)\nversion={}\nnotes={}\nurl={}\nsignature={}\nchecked={}\nerror={}\nswap={}\n",
         esc(&s.version),
         esc(&s.notes),
         esc(&s.url),
         esc(&s.signature),
         s.checked,
-        esc(&s.error)
+        esc(&s.error),
+        u8::from(!s.no_swap)
     );
     let tmp = p.with_extension(format!("tmp{}", std::process::id()));
     if std::fs::write(&tmp, text).is_err() || std::fs::rename(&tmp, &p).is_err() {
@@ -240,19 +255,26 @@ pub fn tray_label() -> Option<String> {
 
 /// GET -> (status, body). reqwest blocking + rustls/ring like ping.rs (rustls without a default crypto provider: ring
 /// is installed once). Redirects are followed (GitHub downloads redirect).
-fn http_get(url: &str) -> Result<(u16, Vec<u8>), String> {
-    http(url, &[], None)
+pub(crate) fn http_get(url: &str) -> Result<(u16, Vec<u8>), String> {
+    http_t(url, &[], None, 300, &|_, _| {})
 }
 
-/// GET (or POST with a JSON body) with extra headers
+/// The short requests (update check, channel code): an answer within 30 s, else "Couldn't check" (24 Nov 2026: a check
+/// by hand showed "Checking…" for 20+ s while the server answers in under a second; downloads keep 300 s)
 fn http(url: &str, headers: &[(&str, String)], post_json: Option<String>) -> Result<(u16, Vec<u8>), String> {
+    http_t(url, headers, post_json, 30, &|_, _| {})
+}
+
+/// GET (or POST with a JSON body) with extra headers, at most `secs` seconds in all. `seen` gets the bytes so far and
+/// how many there are (0 = the server didn't say)
+fn http_t(url: &str, headers: &[(&str, String)], post_json: Option<String>, secs: u64, seen: &dyn Fn(u64, u64)) -> Result<(u16, Vec<u8>), String> {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
     let c = reqwest::blocking::Client::builder()
         .user_agent(concat!("Lasso/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(300))
+        .timeout(Duration::from_secs(secs))
         .build()
         .map_err(|e| e.to_string())?;
     let mut req = match post_json {
@@ -264,9 +286,17 @@ fn http(url: &str, headers: &[(&str, String)], post_json: Option<String>) -> Res
     }
     let mut r = req.send().map_err(|e| format!("no connection ({e})"))?;
     let code = r.status().as_u16();
-    let mut body = Vec::new();
-    std::io::copy(&mut r, &mut body).map_err(|e| format!("download failed ({e})"))?;
-    Ok((code, body))
+    let all = r.content_length().unwrap_or(0);
+    let (mut body, mut part) = (Vec::new(), [0u8; 32 * 1024]);
+    loop {
+        match std::io::Read::read(&mut r, &mut part) {
+            Ok(0) => return Ok((code, body)),
+            Ok(n) => body.extend_from_slice(&part[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(format!("download failed ({e})")),
+        }
+        seen(body.len() as u64, all);
+    }
 }
 
 /// The server's answer as a State (version "" = up to date). Pure, for the tests.
@@ -288,6 +318,7 @@ fn parse_answer(code: u16, body: &str, current: &str, now: u64) -> Result<State,
     s.notes = f("notes");
     s.url = f("url");
     s.signature = f("signature");
+    s.no_swap = j.get("swap").and_then(|v| v.as_bool()) == Some(false);
     Ok(s)
 }
 
@@ -296,16 +327,19 @@ fn check_and_save() -> Result<State, String> {
     // dev sends the tester code (sonela.app answers stable for a wrong one)
     let (ch, dev_code) = channel();
     let headers = if ch == "dev" { vec![("x-sonela-code", dev_code)] } else { vec![] };
+    let t0 = std::time::Instant::now();
     let r = http(&with_channel(check_url_for(os(), arch(), VERSION), &ch), &headers, None).and_then(|(code, body)| parse_answer(code, &String::from_utf8_lossy(&body), VERSION, now()));
     let s = match &r {
         Ok(s) => s.clone(),
         Err(e) => State { error: e.clone(), checked: now(), ..read() },
     };
     write(&s);
+    // how long the answer took (a slow check by hand, 24 Nov 2026: the log should say where the time went)
+    let took = format!("{:.1} s", t0.elapsed().as_secs_f32());
     match &r {
-        Ok(s) if s.version.is_empty() => log(&format!("up to date ({VERSION})")),
-        Ok(s) => log(&format!("{} available (this is {VERSION})", s.version)),
-        Err(e) => log(&format!("check failed: {e}")),
+        Ok(s) if s.version.is_empty() => log(&format!("up to date ({VERSION}), answer in {took}")),
+        Ok(s) => log(&format!("{} available (this is {VERSION}), answer in {took}", s.version)),
+        Err(e) => log(&format!("check failed after {took}: {e}")),
     }
     r
 }
@@ -321,6 +355,10 @@ pub fn start(changed: impl Fn(Option<String>) + Send + 'static) {
     changed(tray_label());
     let _ = std::thread::Builder::new().name("update".into()).stack_size(256 * 1024).spawn(move || {
         std::thread::sleep(Duration::from_secs(60));
+        // the version before this one ended long ago: its files can go
+        if let Some(dir) = installed() {
+            updswap::clean(&dir, None);
+        }
         loop {
             if wait_secs(&read(), CHECK_EVERY_SECS, now()) == 0 {
                 let _ = check_and_save();
@@ -333,16 +371,35 @@ pub fn start(changed: impl Fn(Option<String>) + Send + 'static) {
     });
 }
 
-/// Settings > About opens with "install now" (the tray's "Update to Lasso X"); `open` starts the Settings window
+/// The Settings window was opened by the tray's "Update to Lasso X" (it then opens at Updates)
+pub fn install_asked() -> bool {
+    std::env::var_os(INSTALL_ENV).is_some()
+}
+
+/// Settings > Updates opens with "install now" (the tray's "Update to Lasso X"); `open` starts the Settings window
 pub fn open_settings_and_install(open: impl FnOnce()) {
     std::env::set_var(INSTALL_ENV, "1");
     open();
     std::env::remove_var(INSTALL_ENV);
 }
 
-/// First thing in main() of a new AppImage started by an update: wait (up to 20 s) until the old Lasso has quit, so
-/// this start becomes the running one instead of just telling the old one
+/// At a start on Windows, before anything else: an exchange of the files that a power cut ended in the middle
+#[cfg(windows)]
+pub fn mend() {
+    let Some(dir) = installed() else { return };
+    if let Some(said) = updswap::mend(&dir) {
+        log(&said);
+        updswap::listed(&APP, VERSION);
+    }
+}
+
+/// First thing in main() of a new version started by an update: say that it's there, then wait (up to 20 s) until the
+/// old Lasso has quit, so this start becomes the running one instead of just telling the old one
 pub fn wait_for_old() {
+    if let Some(sign) = std::env::var_os(SIGN_ENV) {
+        std::env::remove_var(SIGN_ENV);
+        let _ = std::fs::write(sign, "1");
+    }
     if std::env::var_os(REPLACE_ENV).is_none() {
         return;
     }
@@ -370,10 +427,15 @@ enum Kind {
     Manual,
 }
 
+/// The folder Lasso-Setup.exe installed this copy into (Windows)
+fn installed() -> Option<PathBuf> {
+    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    (cfg!(windows) && dir.join("uninstall.exe").exists()).then_some(dir)
+}
+
 fn kind() -> Kind {
     if cfg!(windows) {
-        let installed = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("uninstall.exe").exists())).unwrap_or(false);
-        return if installed { Kind::Installer } else { Kind::Manual };
+        return if installed().is_some() { Kind::Installer } else { Kind::Manual };
     }
     match std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
         Some(a) => Kind::AppImage(PathBuf::from(a)),
@@ -408,7 +470,7 @@ fn open_url(url: &str) {
     let _ = std::process::Command::new(opener).arg(url).spawn();
 }
 
-/// What Settings > About > Updates shows
+/// What Settings > Updates shows
 #[derive(Clone, Debug, Default)]
 pub struct View {
     /// a newer version is known
@@ -489,6 +551,7 @@ impl Updater {
             return;
         }
         if by_hand {
+            log("check by hand");
             self.set_status("Checking…");
         }
         let u = self.clone();
@@ -579,7 +642,13 @@ impl Updater {
 
 /// Download, verify, install, restart. Returns only on failure (success ends this process).
 fn download_and_install(s: &State, u: &Updater) -> Result<(), String> {
-    let (code, data) = http_get(&s.url)?;
+    let last = std::cell::Cell::new(0);
+    let (code, data) = http_t(&s.url, &[], None, 300, &|got, all| {
+        let p = percent(got, all);
+        if p > last.replace(p) {
+            u.set_status(format!("Downloading Lasso {}… {p} %", s.version));
+        }
+    })?;
     if code != 200 {
         return Err(format!("download failed (the server answered {code})"));
     }
@@ -593,6 +662,9 @@ fn download_and_install(s: &State, u: &Updater) -> Result<(), String> {
         Kind::Installer => {
             let f = std::env::temp_dir().join(format!("Lasso-Setup-{}.exe", s.version));
             std::fs::write(&f, &data).map_err(|e| e.to_string())?;
+            if let Some(dir) = installed() {
+                like_a_restart(s, &f, &data, &dir)?;
+            }
             // Tauri's passive update: progress only, /R starts lasso.exe again when done; the installer quits the
             // running Lasso and this window first (packaging/installer/hooks.nsh)
             std::process::Command::new(&f).args(["/P", "/R", "/UPDATE"]).spawn().map_err(|e| format!("the installer couldn't start ({e})"))?;
@@ -616,11 +688,8 @@ fn download_and_install(s: &State, u: &Updater) -> Result<(), String> {
             // start the new AppImage first (it waits until the old Lasso is gone, see wait_for_old), then tell the
             // running Lasso to quit - quitting also closes this window. LASSO_COPY etc. come from the old copy: the
             // new one must make its own (desktop.rs appimage_reexec).
-            std::process::Command::new(&target)
-                .env(REPLACE_ENV, "1")
+            new_version(&target)
                 .env_remove("LASSO_COPY")
-                .env_remove("LASSO_PAGE")
-                .env_remove(INSTALL_ENV)
                 .spawn()
                 .map_err(|e| format!("couldn't start the new version ({e})"))?;
             let _ = crate::ipc::send("quit");
@@ -628,6 +697,72 @@ fn download_and_install(s: &State, u: &Updater) -> Result<(), String> {
             std::process::exit(0);
         }
         Kind::Manual => Err("this copy can't replace itself".into()),
+    }
+}
+
+/// how much of the download is there, 0 to 99 (100 would look done while the signature is still checked)
+fn percent(got: u64, all: u64) -> u64 {
+    (got * 100).checked_div(all).unwrap_or(0).min(99)
+}
+
+/// The new version's start: it waits until the old Lasso is gone (`wait_for_old`) and opens Settings > Updates again
+fn new_version(exe: &Path) -> std::process::Command {
+    let mut c = std::process::Command::new(exe);
+    c.args(AFTER).env(REPLACE_ENV, "1").env_remove("LASSO_PAGE").env_remove(INSTALL_ENV);
+    c
+}
+
+/// Windows: the new version next to the running one, then the files change places and it starts (updswap.rs). Ends this process when it
+/// worked. Ok = this update has to go the old way, Err = the new version doesn't run on this PC and isn't installed at all.
+fn like_a_restart(s: &State, setup: &Path, data: &[u8], dir: &Path) -> Result<(), String> {
+    let failed = crate::paths::config_dir().join("update-failed.txt");
+    let before = std::fs::read_to_string(&failed).is_ok_and(|v| v.trim() == s.version);
+    if let Err(why) = updswap::way(updswap::knows(data), s.no_swap, before, updswap::open(dir), updswap::free(dir)) {
+        log(&format!("the old way: {why}"));
+        return Ok(());
+    }
+    let stage = updswap::stage(dir);
+    let r = updswap::make_ready(&APP, setup, dir, &stage).and_then(|_| {
+        log("the new version lies ready and starts here");
+        let swap = updswap::swap(&APP, dir, &stage).map_err(No::Broken)?;
+        let sign = stage.join(updswap::HERE);
+        match updswap::spawn(new_version(&dir.join(APP.exe)).env(SIGN_ENV, &sign)).and_then(|c| updswap::got_there(c, &sign)) {
+            Ok(_) => {
+                swap.keep();
+                Ok(())
+            }
+            Err(e) => {
+                if let Err(b) = swap.undo() {
+                    log(&format!("the old files are not all back yet: {b}"));
+                }
+                Err(e)
+            }
+        }
+    });
+    if r.is_err() && !updswap::open(dir) {
+        // every file is back in its place: nothing needs the new ones any more
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+    match r {
+        Ok(()) => {
+            updswap::listed(&APP, &s.version);
+            updswap::clean(dir, Some(&stage));
+            let _ = std::fs::remove_file(setup);
+            let _ = std::fs::remove_file(&failed);
+            log("the new version runs - exiting");
+            // quitting also closes this window
+            let _ = crate::ipc::send("quit");
+            std::process::exit(0);
+        }
+        Err(No::Broken(e)) => {
+            log(&format!("the new way failed: {e} - the old way"));
+            let _ = std::fs::write(&failed, &s.version);
+            Ok(())
+        }
+        Err(No::DoesNotStart(e)) => {
+            log(&format!("the new version doesn't run here: {e}"));
+            Err(format!("Lasso {} doesn't start on this PC, so you keep {VERSION} ({e})", s.version))
+        }
     }
 }
 
@@ -665,6 +800,13 @@ mod tests {
         assert!(!ver_gt("0.1.2", "0.1.3"));
         assert!(ver_gt("v0.2.0", "0.1.3-dev"));
         assert!(!ver_gt("", "0.1.0"));
+        // test builds named after their Stable (24 Nov 2026)
+        assert!(ver_gt("0.1.8-beta.1", "0.1.7"));
+        assert!(ver_gt("0.1.8", "0.1.8-dev.9"));
+        assert!(ver_gt("0.1.8-dev.2", "0.1.8-beta.1"));
+        assert!(ver_gt("0.1.9-dev.1", "0.1.8"));
+        assert!(!ver_gt("0.1.8-dev.1", "0.1.8"));
+        assert!(!ver_gt("0.1.7", "0.1.8-beta.1"));
     }
 
     #[test]
@@ -694,6 +836,9 @@ mod tests {
         let s = parse_answer(200, b, "0.1.0", 5).unwrap();
         assert_eq!((s.version.as_str(), s.notes.as_str(), s.signature.as_str()), ("0.2.0", "Line one\nsaid \"hi\"", "c2ln"));
         assert!(s.url.ends_with("Lasso-x86_64.AppImage"));
+        // the server can send one version the old way
+        assert!(!s.no_swap);
+        assert!(parse_answer(200, &b.replace("\"url\"", "\"swap\":false,\"url\""), "0.1.0", 5).unwrap().no_swap);
         // the same or an older version = nothing to do
         assert!(parse_answer(200, b, "0.2.0", 5).unwrap().version.is_empty());
         // errors
@@ -710,6 +855,11 @@ mod tests {
         assert_eq!(wait_secs(&failed, CHECK_EVERY_SECS, 1000 + 60), RETRY_SECS - 60);
         // never checked = now
         assert_eq!(wait_secs(&State::default(), CHECK_EVERY_SECS, 1_800_000_000), 0);
+    }
+
+    #[test]
+    fn a_download_says_how_far_it_is() {
+        assert_eq!([percent(0, 200), percent(50, 200), percent(200, 200), percent(7, 0)], [0, 25, 99, 0]);
     }
 
     #[test]
