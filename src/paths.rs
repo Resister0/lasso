@@ -92,7 +92,11 @@ mod tests {
         let nsh = include_str!("../packaging/installer/hooks.nsh");
         let code: Vec<&str> = nsh.lines().map(str::trim).filter(|l| !l.starts_with(';')).collect();
         let all: Vec<&&str> = code.iter().filter(|l| l.starts_with("RMDir /r")).collect();
-        assert_eq!(all, [&r#"RMDir /r "$LOCALAPPDATA\Lasso\rclone""#]);
+        assert_eq!(all, [&r#"RMDir /r "$INSTDIR\$1""#, &r#"RMDir /r "$LOCALAPPDATA\Lasso\rclone""#]);
+        // the first one: only a folder "update-..." with the program or the setup's own sign in it
+        let at = code.iter().position(|l| l.starts_with(r#"RMDir /r "$INSTDIR"#)).unwrap();
+        assert_eq!(code[at - 2..at], [r#"${If} ${FileExists} "$INSTDIR\$1\lasso.exe""#, r#"${OrIf} ${FileExists} "$INSTDIR\$1\ready.txt""#]);
+        assert!(code[..at].iter().rev().find(|l| l.starts_with("FindFirst")).unwrap().ends_with(r#""$INSTDIR\update-*""#));
         assert!(code.iter().any(|l| l.ends_with(r#"\Lasso\*.ini""#)));
         for keep in ["share-device", "share-links", "library"] {
             assert!(!code.iter().any(|l| l.contains(keep)), "{keep}");

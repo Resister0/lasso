@@ -41,6 +41,7 @@ mod theme;
 mod tidy;
 mod translate;
 mod update;
+mod updswap;
 mod uiscale;
 mod undo;
 mod util;
@@ -405,6 +406,8 @@ fn handle(cmd: &str) {
         "reload" => a.reload_config(),
         // the tray's "Update to Lasso X": Settings > Updates installs it
         "update" => update::open_settings_and_install(|| a.open_window_page("--settings-window", 5)),
+        // a new version after its update: back where the click was
+        "updates" => a.open_window_page("--settings-window", 5),
         // the Settings window checked: show / drop the tray item now
         "update-known" => set_tray_update(update::tray_label()),
         "quit" => {
@@ -687,6 +690,8 @@ fn main() {
     let a0 = args.first().map(|s| s.as_str()).unwrap_or("");
     match a0 {
         "--help" | "-h" => return usage(),
+        // an update asks whether the new version starts on this PC (updswap.rs)
+        "--selftest" => return,
         "--version" | "-V" => return println!("Lasso {}", env!("CARGO_PKG_VERSION")),
         "--settings-window" => return windows_ui::window_main(0),
         "--library-window" => return windows_ui::window_main(1),
@@ -715,7 +720,9 @@ fn main() {
     // the running Lasso may take the focus when this start came from another program (Windows)
     #[cfg(windows)]
     win::allow_foreground();
-    // a new AppImage started by an update: the old Lasso quits first
+    #[cfg(windows)]
+    update::mend();
+    // a new version started by an update: the old Lasso quits first
     update::wait_for_old();
     // the user's PC: the release and a hand build ("Lasso (dev)") - starting one replaces the other
     #[cfg(target_os = "linux")]
